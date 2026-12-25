@@ -3,6 +3,7 @@
 // 先定位谓语，再找主语、宾语、补语和修饰成分。它是学习辅助，不是人工标注。
 import winkNLP from 'wink-nlp';
 import model from 'wink-eng-lite-web-model';
+import { analyzeSyntax } from './syntax.js';
 
 const nlp = winkNLP(model);
 const its = nlp.its;
@@ -21,6 +22,8 @@ export const ROLES = {
   other:{ label:'其他', color:'#776e61', soft:'#eeeae1', desc:'独立成分或需要结合语境判断的补充信息。' },
 };
 const SUB = new Set('although though because since unless until while whereas if whenever wherever whether once lest'.split(' '));
+const SUB_EXT = new Set('although though because unless until while whereas whenever wherever whether once lest'.split(' '));
+const COCONJ = new Set(['and','but','or','so','yet','nor']);
 const BE = new Set('be am is are was were been being'.split(' '));
 const MODAL = new Set('can could may might must shall should will would'.split(' '));
 const HAVE = new Set('have has had'.split(' '));
@@ -31,6 +34,7 @@ const INTRANSITIVE = new Set('go goes went gone come comes came arrive arrives a
 const DO = new Set('do does did'.split(' '));
 const LINK = new Set('be am is are was were been being seem seems seemed become becomes became remain remains remained appear appears appeared look looks looked sound sounds sounded feel feels felt grow grows grew turn turns turned'.split(' '));
 const DET = new Set('a an the this that these those my your his her its our their some any each every no either neither another both all many much more most few several such'.split(' '));
+const CAUSATIVE_LITE = new Set('let lets made make makes help helps helped see sees saw seen watch watches watched hear hears heard feel feels felt notice notices noticed'.split(' '));
 const PREPOS = new Set('of in on at to for with from by about as into onto over under between among through during before after without within against toward towards across behind beyond around upon throughout despite besides unlike plus inside outside per via along up down off since until like than'.split(' '));
 const WH = new Set('what who whom whose which when where why how'.split(' '));
 const REL = new Set(['who','whom','whose','which']);
@@ -79,6 +83,11 @@ function fixTokens(ts) {
   for (let i = 0; i < n; i++) {
     const t = ts[i], p = ts[i - 1], nx = ts[i + 1], k = t.key;
     if (!t.isWord) { t.pos = 'PUNCT'; t.form = ''; continue; }
+    if (i === 0 && ['so','however','therefore','instead','meanwhile','first','firstly','finally','also','still','now','then'].includes(k) && nx && nx.pos !== 'AUX') t.pos = 'ADV';
+    // Wh-adverbs introduce clauses in these syntactic frames; keep their
+    // lexical key for classification, but don't let them enter a subject NP.
+    if (['when','whereever','wherever','where','why','how'].includes(k)) t.pos = 'SCONJ';
+    if (k === 'whether') t.pos = 'SCONJ';
     if (['my','your','his','her','its','our','their'].includes(k) && ((nx && ['NOUN','ADJ','PROPN','NUM'].includes(nx.pos)) || DET.has(nx?.key))) t.pos = 'DET';
     if (k === 'her' && p && ['VERB','ADP','AUX'].includes(p.pos) && !(nx && ['NOUN','ADJ','PROPN','NUM'].includes(nx.pos))) t.pos = 'PRON';
     if (k === 'that' && p && (REPORT.has(p.key || '') || REPORT.has(p.lemma || '') || REPORT.has(ts[i - 2]?.key || '') || ['must','can','should','would','will','is','was','are','were','clear','obvious'].includes(p.key)) && nx && nx.pos !== 'AUX' && nx.isWord && !(p.pos === 'NOUN' || p.pos === 'PROPN')) t.pos = 'SCONJ';
@@ -103,6 +112,8 @@ function fixTokens(ts) {
     if (['go','goes','went','gone','coming','came','get','gets','got','look','looks','looked','seem','seems','seemed','sound','sounds','sounded','taste','tastes','tasted','smell','smells','smelled','grow','grows','grew','turn','turns','turned','remain','remains','remained','stay','stays','stayed','appear','appears','appeared','become','becomes','became','feel','feels','felt'].includes(k)) t.pos = 'VERB';
     if (['excited','interested','tired','bored','worried','surprised','amazed','pleased','satisfied','frightened','disappointed','relaxed','confused','determined','encouraged','inspired','challenging','interesting','exciting','boring','surprising','relaxing','confusing','encouraging','inspiring','amazing','frightening','rewarding'].includes(k) && t.pos !== 'VERB') t.pos = 'ADJ';
     if (/ing$/.test(k) && k.length > 3) {
+      // Causatives and verbs of perception take a bare infinitive: let curiosity guide you.
+      if (p && CAUSATIVE_LITE.has(p.key) && ts[i - 2] && ['NOUN','PRON'].includes(ts[i - 2].pos) && !['interesting','exciting','boring','surprising'].includes(k)) { t.pos = 'VERB'; t.form = 'V'; t.lemma = k; continue; }
       const prevAux = p && (p.pos === 'AUX' || BE.has(p.key) || HAVE.has(p.key) || MODAL.has(p.key));
       const prevNoun = p && ['NOUN','PROPN','PRON'].includes(p.pos);
       const takeIng = p && (['enjoy','enjoys','enjoyed','finish','finishes','finished','stop','stops','stopped','avoid','avoids','avoided','mind','minds','minded','keep','keeps','kept','suggest','suggests','suggested','consider','considers','considered','imagine','imagines','imagined','miss','misses','missed','risk','risks','risked','practice','practices','practiced','remember','remembers','remembered','spend','spends','spent','include','includes','included','waste','wastes','wasted','need','needs','needed'].includes(p.lemma || p.key) || ['enjoy','finish','stop','avoid','mind','keep','suggest','consider','imagine','miss','risk','practice','remember','spend','include','waste','need'].includes(p.key));
@@ -131,6 +142,7 @@ function fixTokens(ts) {
     if (p && ['ADP','ADJ','NOUN','ADV','PRON'].includes(p.pos) && NOUN_FIX.has(k) && !VERB_ONLY.has(k) && k !== 'school' && k !== 'work' && !(p.key === 'to' && nx && ['ADP','ADV'].includes(nx.pos))) t.pos = 'NOUN';
     if (p && ['ADJ','NOUN'].includes(p.pos) && NONFINITE_MODIFIERS.has(k) && !BE.has(p.key)) t.pos = 'VERB';
     if (t.pos === 'NOUN' && /ing$/.test(k) && p && ['PRON','NOUN','PROPN'].includes(p.pos) && ts[i - 2] && ['go','goes','went','see','sees','saw','seen','watch','watches','watched','hear','hears','heard','notice','notices','noticed','find','finds','found','keep','keeps','kept','catch','catches','caught','feel','feels','felt','remember','remembers','remembered'].includes(ts[i - 2].key || ts[i - 2].lemma)) t.pos = 'VERB';
+    if (i === 0 && ['so','however','therefore','instead','meanwhile','first','firstly','finally','also','still','now','then'].includes(k)) { t.pos = 'ADV'; t.form = ''; t.role = ''; t.roleLabel = ''; t.roles = []; }
     if (k === 'so' && t.pos === 'ADV' && i === 0 && nx && nx.pos === 'ADJ') t.pos = 'ADV';
     // Final contextual normalisations, applied after the form rule has run.
     if (t.pos === 'VERB' && /ing$/.test(k)) {
@@ -141,6 +153,9 @@ function fixTokens(ts) {
     if (k === 'school' && p && ADP_FOR_SCHOOL.has(p.key)) { t.pos = 'NOUN'; t.form = ''; }
     if (['college','bed','prison','church'].includes(k) && p?.key === 'to') { t.pos = 'NOUN'; t.form = ''; }
     if (t.pos === 'ADP' && k === 'like' && p && BE.has(p.lemma || p.key)) t.form = '';
+    // Causative / perception verbs take a bare infinitive: let curiosity guide you.
+    if (CAUSATIVE_LITE.has(p?.key) && ['NOUN','PRON'].includes(ts[i - 2]?.pos) && ['guide','work','help','stay','go','come','do','make','take','read','write','speak','run','walk','feel','think','understand','notice'].includes(k)) t.pos = 'VERB';
+    if (CAUSATIVE_LITE.has(p?.key) && ['guide','work','help','stay','go','come','do','make','take','read','write','speak','run','walk','feel','think','understand','notice'].includes(k)) { if (ts[i - 2]?.pos === 'NOUN' || ts[i - 2]?.pos === 'PRON') { t.pos = 'VERB'; t.form = 'V'; t.lemma = k; } }
     if (p && BE.has(p.lemma || p.key) && t.pos === 'VERB' && !p.nonfinite && ['interesting','exciting','boring','surprising','relaxing','confusing','encouraging','inspiring','amazing','frightening','challenging','rewarding','tired','excited','worried','pleased','satisfied','relaxed','interested','bored','surprised'].includes(k)) { t.pos = 'ADJ'; t.form = 'ADJ'; t.lemma = k; }
     if (t.originalPos === 'ADJ' && /ing$/.test(k) && t.pos === 'VERB' && t.form === 'ING' && !(p && ['AUX','VERB'].includes(p.pos))) { t.pos = 'ADJ'; t.form = 'ADJ'; t.lemma = k; }
     // If an adjective was changed to VERB earlier in this pass, honour the final tag.
@@ -270,6 +285,26 @@ function analyzeSentence(s) {
   s.notes.push({ label:'提示', text:'机器辅助分析：多义词、省略句和复杂修饰可能有歧义，请结合上下文和整句意思核对。' });
   for (const c of s.clauses) { c.components = buildComponents(ts, c); c.note = c.note || ''; }
   s.components = s.clauses.flatMap((c) => c.components);
+  // Second-pass structural model: finite verb groups and nested clause functions.
+  // It augments the base tagger, never replacing the source sentence or tokens.
+  try {
+    const deep = analyzeSyntax(s);
+    for (const nt of deep.tokens) {
+      const t = s.tokens[nt.index];
+      if (!t) continue;
+      t.role = nt.role || 'other'; t.roleLabel = nt.roleLabel || ''; t.roles = [t.role];
+      t.roleGroup = t.role;
+      if (nt.word && nt.role && ROLES[nt.role]) t.roleDetail = ROLES[nt.role].desc;
+    }
+    // Use the inner clause role for shared tokens (for example, a relative pronoun).
+    // The per-clause component groups were built from separate role maps in analyzeSyntax.
+    // Only main clauses not already part of a smaller classification (plus main clause remainder) get the following roles.
+    s.clauses = deep.clauses.filter((c)=>c.end>c.start).map((c,ci)=>({...c,id:'c'+ci,components:(c.components||[]).map(x=>({...x,ids:x.ids.map(i=>s.tokens[i]?.id).filter(v=>v!=null)})),note:c.note||''}));
+    s.type = deep.type || s.type;
+    s.components = s.clauses.flatMap(c=>c.components);
+    s.notes = deep.notes.length ? deep.notes : [{label:'提示',text:'机器辅助分析：多义词、省略句和复杂修饰可能有歧义，请结合上下文与整句意思核对。'}];
+    s.syntaxNotes = deep.notes;
+  } catch (err) { console.error('Deep syntax fallback:',err); }
 }
 
 function clauseRanges(ts) {
@@ -400,7 +435,7 @@ function analyzeClause(ts, a, b, ci, parts, inherited) {
   }
   let cursor = 0, connector = null;
   // Connector at the start.
-  if (SUB.has(first.key) && !['as','before','after','since','until'].includes(first.key) || ['as','before','after','since','until'].includes(first.key) && ids.slice(1, 5).some((id) => ['PRON','NOUN','PROPN','DET'].includes(wt(id).pos)) && ids.slice(1, 8).some((id) => isFiniteVerb(wt(id)))) {
+  if (SUB_EXT.has(first.key) || ['as','before','after','since','until'].includes(first.key) && ids.slice(1, 5).some((id) => ['PRON','NOUN','PROPN','DET'].includes(wt(id).pos)) && ids.slice(1, 8).some((id) => isFiniteVerb(wt(id)))) {
     connector = first; cursor = 1; c.type = '状语从句'; setRole(first, 'connector', '从属连词 · 引导' + (['although','though','while','whereas'].includes(first.key) ? '让步 / 对比' : ['because','since','as'].includes(first.key) ? '原因' : ['if','unless'].includes(first.key) ? '条件' : '时间 / 状语') + '从句');
   } else if (['and','but','or','so','yet','nor'].includes(first.key) && ci > 0) {
     connector = first; cursor = 1; c.type = '并列分句'; setRole(first, 'connector', '并列连词 · ' + (['but','yet'].includes(first.key) ? '转折' : first.key === 'so' ? '因果' : '连接并列信息'));
@@ -412,11 +447,6 @@ function analyzeClause(ts, a, b, ci, parts, inherited) {
     setRole(first, 'connector', first.key === 'that' ? '引导词 that · 在从句中不充当主要成分' : first.key === 'whose' ? '关系代词 whose · 作定语，表示所属' : first.key === 'whom' ? '关系代词 whom · 在从句中作宾语' : first.key === 'who' ? '关系代词 who · 在从句中作主语 / 宾语' : '关系代词 which · 指物，在从句中作主语 / 宾语');
     if (c.type === '宾语从句' && first.key === 'that') c.note = 'that 只起连接作用，在从句中不充当主要成分，口语中常可省略。';
   }
-  if (['when','where','why','how','whether','if'].includes(first.key) && cursor === 0 && ci > 0) {
-    connector = first; cursor = 1;
-    c.type = first.key === 'where' ? '地点从句（宾语从句）' : first.key === 'how' || first.key === 'why' ? '名词性从句' : first.key === 'when' ? '时间从句' : '条件 / 疑问从句';
-    setRole(first, 'connector', '连接副词 · 引导' + (first.key === 'where' ? '地点从句' : '名词性从句'));
-  }
   const rest = ids.slice(cursor);
   if (!rest.length) return null;
   // Wh-clause at start: asked where..., That is why..., What makes... is...
@@ -426,7 +456,7 @@ function analyzeClause(ts, a, b, ci, parts, inherited) {
     if (finitePositions.length >= 2 && !ts.at(-1).raw.includes('?')) whSubject = true;
   }
   // ---------- Find predicate ----------
-  const directInversion = first.pos === 'AUX' && ['MODAL','DO','HAVE','BE'].includes(first.form) && ids.length > 2 && ['PRON','NOUN','PROPN'].includes(wt(ids[1]).pos) && ids.slice(2).some((id) => wt(id).pos === 'VERB' || wt(id).pos === 'AUX' && wt(id).form === 'BE');
+  var directInversion = first.pos === 'AUX' && ['MODAL','DO','HAVE','BE'].includes(first.form) && ids.length > 2 && ['PRON','NOUN','PROPN'].includes(wt(ids[1]).pos) && ids.slice(2).some((id) => wt(id).pos === 'VERB' || wt(id).pos === 'AUX' && wt(id).form === 'BE');
   let pred = [], predLex = null, inverted = false, subjectIdx = [];
   const restStart = ids[cursor];
   function findPredicate(startPos) {
@@ -943,11 +973,10 @@ function fillLeftovers(wt, ids) {
 }
 function buildComponents(ts, c) {
   const out = [];
-  // A fronted non-finite / PP chunk returns its main clause's range while keeping its own note.
-  const subClauses = ts.filter((t) => t.id >= c.start && t.id < c.end && t.role && (t.role === 'subject' || t.role === 'predicate') && t.line === ts[0].line);
-  const local = ts.filter((t) => t.id >= c.start && t.id < c.end && t.isWord);
+  // Clause ranges are indexes into this sentence's token array; token ids are
+  // global across the article and must not be compared with local indexes.
+  const local = ts.filter((t, index) => index >= c.start && index < c.end && t.isWord);
   for (const role of ['subject','predicate','object','predicative','comp','nonfinite','adverbial','attributive','connector','other']) {
-    if (role === 'subject' && c.whSubject) continue;
     let run = [];
     const flush = () => {
       if (!run.length) return;
@@ -957,7 +986,7 @@ function buildComponents(ts, c) {
       run = [];
     };
     for (const t of local) {
-      if (t.role === role && t.clauseSub !== 'subject' || role === 'object' && c.whSubject && t.clauseSub === 'subject' && t.role === 'object') {
+      if (t.role === role) {
         run.push(t);
       } else {
         // continuation with an intervening token of a different role ends the phrase
@@ -966,11 +995,6 @@ function buildComponents(ts, c) {
       }
     }
     flush();
-  }
-  // For whSubject inner parts, include them as subject component text.
-  if (c.whSubject) {
-    const sub = local.filter((t) => t.clauseSub === 'subject').map((t) => t.raw).join(' ');
-    if (sub) out.unshift({ role:'subject', label:'主语', text:sub, color:ROLES.subject.color, soft:ROLES.subject.soft, ids:local.filter((t) => t.clauseSub === 'subject').map((t) => t.id) });
   }
   return out;
 }

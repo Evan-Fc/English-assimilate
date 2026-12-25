@@ -53,10 +53,10 @@ await page.locator('[data-action="set-mode"][data-mode="grammar"]').click();
 assert.equal(await page.locator('.reading-body').getAttribute('data-mode'), 'grammar');
 assert.ok(await page.locator('.paper .has-role').count() > 40);
 await page.screenshot({ path: out + '/04-grammar-mobile.png' });
-await page.locator('.sentence-jump').first().click();
-await page.waitForFunction(() => document.querySelectorAll('.syntax-card.open').length > 0);
+await page.locator('.sentence-toggle').first().click();
+await page.waitForSelector('.sentence-row.open .sentence-detail');
 await page.screenshot({ path: out + '/05-structure-mobile.png', fullPage: true });
-console.log('grammar cards', await page.locator('.syntax-card').count(), 'cards');
+console.log('grammar cards', await page.locator('.sentence-row').count(), 'cards');
 // Select a punctuation mark and check its explanatory panel.
 await page.locator('[data-action="set-mode"][data-mode="words"]').click();
 await page.locator('.reading-body .token.punct').first().click();
@@ -99,7 +99,7 @@ await desktop.waitForSelector('.relations .rel-word');
 await desktop.screenshot({ path: out + '/09-reader-desktop.png' });
 console.log('desktop relations', await desktop.locator('.rel-word').allInnerTexts());
 await desktop.locator('[data-action="set-mode"][data-mode="grammar"]').click();
-await desktop.locator('.sentence-jump').nth(3).click();
+await desktop.locator('.sentence-toggle').nth(3).click();
 await desktop.screenshot({ path: out + '/10-grammar-desktop.png', fullPage: true });
 // Small phone.
 const small = await setup({ viewport: { width: 320, height: 700 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });

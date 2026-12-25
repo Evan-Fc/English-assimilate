@@ -24,6 +24,7 @@ const state = {
   view: 'home', theme: 'light', mode: 'words', analysis: null, title: '', selectedId: null, sheetOpen: false,
   lookup: null, related: null, loading: false, lookupError: '', showAllDefs: false, history: [], saved: [], toast: null,
   settingsOpen: false, source: getSource(), busy: false, highlightRole: null, lookupLoading: false,
+  activeSentence: null, activeClause: 0, panelMode: 'word', focusSentence: null,
 };
 function loadStored() {
   try { state.theme = localStorage.getItem(THEME) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); } catch {}
@@ -137,7 +138,7 @@ function startAnalysis(text, id = state.currentId, savedTitle = '') {
   requestAnimationFrame(() => setTimeout(() => {
     try {
       const result = analyze(text);
-      state.analysis = result; state.title = savedTitle || titleFrom(text); state.currentId = id || 'r' + Date.now(); state.selectedId = null; state.lookup = null; state.related = null; state.sheetOpen = false; state.history = []; state.mode = 'words'; state.showAllDefs = false; state.highlightRole = null; state.lookupError = ''; state.lookupLoading = false;
+      state.analysis = result; state.title = savedTitle || titleFrom(text); state.currentId = id || 'r' + Date.now(); state.selectedId = null; state.lookup = null; state.related = null; state.sheetOpen = false; state.history = []; state.mode = 'words'; state.showAllDefs = false; state.highlightRole = null; state.lookupError = ''; state.lookupLoading = false; state.activeSentence = 0; state.activeClause = 0; state.panelMode = 'word'; state.focusSentence = null;
       try { localStorage.setItem(DRAFT, text); } catch {}
       go('reader');
       toast(`解析完成 · ${result.wordCount} 个词，${result.sentences.length} 个句子`);
@@ -151,6 +152,7 @@ function go(view, push = true) {
   if (view !== 'home' && view !== 'library' && view !== 'reader') view = 'home';
   state.view = view;
   if (push) history.pushState({ view }, '', '#' + view);
+  closeClinicIfOpen();
   if (view === 'home') renderHome(); else if (view === 'library') renderLibrary(); else renderReader();
   if (view !== 'reader') window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -189,7 +191,7 @@ function renderReader() {
             <button class="seg-btn ${state.mode === 'words' ? 'active' : ''}" data-action="set-mode" data-mode="words" aria-pressed="${state.mode === 'words'}">${icon('book', 17)}<span>点词</span></button>
             <button class="seg-btn ${state.mode === 'grammar' ? 'active' : ''}" data-action="set-mode" data-mode="grammar" aria-pressed="${state.mode === 'grammar'}">${icon('sentence', 17)}<span>句式</span></button>
           </div>
-          <div class="tool-hint"><span class="hint-pulse"></span>${state.mode === 'words' ? '轻点任意单词，查看释义与词族' : '看颜色认成分，点开句子卡片看结构'}</div>
+          <div class="tool-hint"><span class="hint-pulse"></span>${state.mode === 'words' ? '轻点任意单词，查看释义与词族' : '先选一个句子，再看它的结构拆解'}</div>
           <button class="icon-btn tool-copy" data-action="copy-text" aria-label="复制原文" title="复制原文">${icon('copy', 19)}</button>
         </div>
         <div id="legend-slot">${state.mode === 'grammar' ? legendHtml() : ''}</div>
@@ -217,38 +219,64 @@ function tokenizedSentence(s, mode) {
     out += `<button type="button" class="${classes.join(' ')}" style="--rc:${ROLES[t.role]?.color || '#888'}" data-token="${t.id}" aria-pressed="false" ${mode === 'grammar' && t.roleLabel ? `title="${esc(t.roleLabel)}"` : ''}>${esc(t.raw)}</button>`;
     last = t.start + t.raw.length;
   }
-  return `<span class="sentence" data-sentence="${s.index}">${out}</span>`;
+  return `<span class="sentence-unit" data-sentence-unit="${s.index}">${mode === 'grammar' ? `<button type="button" class="sentence-pick ${state.activeSentence === s.index ? 'active' : ''}" data-action="open-clinic" data-sentence="${s.index}" aria-label="单独精析第 ${s.index} 句" title="点这里拆开第 ${s.index} 句" aria-pressed="${state.activeSentence === s.index}">${String(s.index).padStart(2,'0')}</button>` : ''}<span class="sentence ${mode === 'grammar' ? 'sentence-focusable' : ''} ${mode === 'grammar' && state.activeSentence === s.index ? 'current' : ''}" data-sentence="${s.index}" data-action="${mode === 'grammar' ? 'open-clinic' : ''}">${out}</span></span>`;
 }
 function legendHtml() {
   const list = ['subject','predicate','object','predicative','comp','adverbial','attributive','nonfinite','connector'];
   return `<div class="legend"><span class="legend-title">${icon('eye', 16)} 句子成分</span>${list.map((r) => `<button class="legend-chip ${state.highlightRole === r ? 'active' : ''}" data-action="highlight-role" data-role="${r}" aria-pressed="${state.highlightRole === r}" style="--rc:${ROLES[r].color}"><i></i>${ROLES[r].label}</button>`).join('')}<span class="legend-tip">点颜色可只看某一种成分</span></div>`;
 }
-function grammarCardsHtml() {
-  return state.analysis.sentences.map((s) => {
-    const chips = s.components.filter((c) => !c.clause);
-    return `<article class="syntax-card" data-card="${s.index}" style="--tone:${s.type === '简单句' ? 'var(--leaf)' : s.type === '疑问句' || s.type === '祈使句' ? 'var(--orange)' : 'var(--berry)'}">
-      <div class="syntax-head"><button class="sentence-jump" data-action="jump-sentence" data-sentence="${s.index}" aria-label="回到第 ${s.index} 句">${String(s.index).padStart(2,'0')}</button><div class="syntax-title"><span class="syntax-type">${esc(s.type)}</span><span>${esc(s.raw.slice(0,85))}${s.raw.length > 85 ? '…' : ''}</span></div><span class="syntax-caret">${icon('chevron', 18)}</span></div>
-      <div class="syntax-inner">
-        ${s.clauses.map((c, ci) => `<div class="clause-block">${s.clauses.length > 1 ? `<div class="clause-label"><span>${ci + 1}</span>${esc(c.type)}${c.passive ? ' · 被动语态' : ''}${c.imperative ? ' · 祈使' : ''}</div>` : ''}
-          ${c.components.length ? `<div class="syntax-chips">${c.components.map((x, xi) => `<button type="button" class="syntax-chip" style="--rc:${ROLES[x.role]?.color || '#777'};--soft:${ROLES[x.role]?.soft || '#eee'}" data-action="highlight-part" data-role="${x.role}" data-ids="${x.ids.slice(0,16).join(',')}" title="在原文中查看这组成分"><b>${esc(x.label)}</b><span>${esc(x.text)}</span></button>`).join('<span class="plus-sep">+</span>')}</div>` : `<p class="fragment-note">${esc(c.note || '这是标题或独立的词，没有完整的主谓结构。')}</p>`}
-          ${c.note ? `<p class="clause-note">${c.note}</p>` : ''}
-        </div>`).join('')}
-        ${s.notes.filter((n) => n.label !== '提示' || !s.clauses.some((c) => c.components.length)).map((n) => `<p class="syntax-note"><b>${esc(n.label)}</b>${esc(n.text)}</p>`).join('')}
-      </div>
-    </article>`;
-  }).join('') + `<p class="grammar-disclaimer">${icon('info', 15)}<span>成分由本地规则自动推断；分词短语、省略句等复杂结构可能有多种合理理解，请结合语境判断。</span></p>`;
+function sentenceChips(c) {
+  const parts = (c.components || []).filter((x) => !x.clause);
+  return parts.length ? `<div class="structure-chips">${parts.map((x) => `<button type="button" class="structure-chip" style="--rc:${ROLES[x.role]?.color || '#777'};--soft:${ROLES[x.role]?.soft || '#eee'}" data-action="highlight-part" data-role="${x.role}" data-ids="${x.ids.slice(0,24).join(',')}" title="点这组成分，在原文里定位它"><b>${esc(x.label)}</b><span>${esc(x.text)}</span></button>`).join('')}</div>` : '';
 }
+function grammarCardsHtml() {
+  return `<div class="clinic-head"><div><span class="kicker">SENTENCE BY SENTENCE</span><h2>一句一句，拆开看。</h2></div><span class="clinic-count">${state.analysis.sentences.length} 句 · 点选精析</span></div>` + state.analysis.sentences.map((s) => {
+    const open = state.activeSentence === s.index;
+    const subordinate = (s.clauses || []).filter((c) => !['主句','并列分句'].includes(c.type));
+    return `<article class="sentence-row ${open ? 'open' : ''}" data-sentence-row="${s.index}" style="--tone:${s.type === '简单句' ? 'var(--leaf)' : s.type === '疑问句' || s.type === '祈使句' ? 'var(--orange)' : 'var(--berry)'}">
+      <button type="button" class="sentence-toggle" data-action="open-sentences" data-sentence="${s.index}" aria-expanded="${open}" aria-controls="sentence-detail-${s.index}">
+        <span class="sentence-no">${String(s.index).padStart(2,'0')}</span>
+        <span class="sentence-summary"><span class="sentence-tag">${esc(s.type)}${subordinate.length ? `<i>含 ${esc([...new Set(subordinate.map((c) => c.type))].slice(0,2).join('、'))}</i>` : ''}</span><span class="sentence-preview">${esc(s.raw.slice(0,72))}${s.raw.length > 72 ? '…' : ''}</span></span>
+        <span class="sentence-chevron">${icon('chevron', 18)}</span>
+      </button>
+      ${open ? `<div class="sentence-detail" id="sentence-detail-${s.index}">
+        <div class="clinic-sentence"><span>原句</span><p>${esc(s.raw)}</p></div>
+        <div class="clause-map" aria-label="分句结构">${s.clauses.map((c, ci) => `<button type="button" class="clause-chip ${state.activeClause === ci ? 'active' : ''}" data-action="select-clause" data-clause="${ci}" aria-pressed="${state.activeClause === ci}"><i>${ci + 1}</i><span>${esc(c.type)}</span>${c.role === 'main' ? '' : `<small>在${c.type.includes('从句')?'主句':'句中'}中：${clauseUse(c)}</small>`}</button>`).join('<span class="clause-plus">＋</span>')}</div>
+        ${s.clauses.map((c, ci) => `<section class="clause-breakdown ${state.activeClause === ci ? 'focus' : ''}" data-clause-block="${ci}">
+          <div class="breakdown-head"><span class="breakdown-no">分句 ${ci + 1}</span><b>${esc(c.type)}</b>${c.role !== 'main' ? `<em>${esc(clauseUse(c))}</em>` : ''}</div>
+          <p class="breakdown-text">${esc(clauseSlice(s, c))}</p>
+          ${c.guide ? `<p class="breakdown-guide"><span>${icon('spark', 14)} 引导词</span>${esc(c.guide)}</p>` : ''}
+          ${sentenceChips(c) || `<p class="fragment-note">该片段没有可独立拆出的完整成分。</p>`}
+          ${c.note ? `<p class="clause-explain">${esc(c.note)}</p>` : ''}
+        </section>`).join('')}
+        <div class="clause-legend"><b>怎么读这张图</b><span>色块上的字 = 句中成分；点任意色块，原文会定位到对应的词。</span></div>
+        ${s.notes.filter((n) => n.label !== '提示').map((n) => `<p class="syntax-note"><b>${esc(n.label)}</b>${esc(n.text)}</p>`).join('')}
+        <div class="detail-actions"><button type="button" class="outline-btn small" data-action="open-clinic" data-sentence="${s.index}">${icon('expand', 16)} 精析这一句</button><button type="button" class="text-btn" data-action="close-sentence">收起这句</button></div>
+      </div>` : ''}
+    </article>`;
+  }).join('') + `<p class="grammar-disclaimer">${icon('info', 15)}<span>成分与从句由本地规则自动推断；省略、倒装和多义结构可能存在不同理解，请结合语境核对。</span></p>`;
+}
+function clauseUse(c) {
+  return ({'状语从句':'作状语，修饰主句谓语或全句','时间状语从句':'作时间状语，修饰主句动作','地点状语从句':'作地点状语，说明动作发生的位置','让步状语从句':'作让步状语，表示“虽然 / 尽管”','原因状语从句':'作原因状语，说明主句动作的原因','条件状语从句':'作条件状语，说明动作发生的条件','目的状语从句':'作目的状语，说明动作的目的','结果状语从句':'作结果状语，说明动作产生的结果','比较状语从句':'作比较状语，引出比较对象','主语从句':'整体作主语，主句谓语与整个从句搭配','宾语从句':'整体作宾语，可作动词宾语或介词宾语','表语从句':'位于系动词后，说明主语的内容','定语从句':'修饰前面的名词或代词，说明“哪一个 / 什么样的”','定语从句（省略关系代词）':'修饰前面的名词；关系代词已省略','同位语从句':'解释前面抽象名词的具体内容'})[c.type] || (c.role === 'main' ? '' : '作从句成分');
+}
+function clauseSlice(s, c) {
+  const raw = s.raw;
+  let a = c.start ?? 0, b = s.tokens[Math.min(c.end ?? s.tokens.length, s.tokens.length) - 1];
+  let startOffset = s.tokens[a]?.start ?? s.start, endOffset = b ? b.start + b.raw.length : s.start + raw.length;
+  return raw.slice(Math.max(0, startOffset - s.start), Math.max(0, endOffset - s.start)).trim();
+}
+function closeClinicIfOpen() { $('#clinic-root')?.remove(); document.body.classList.remove('clinic-visible'); state.focusSentence = null; window.__clinicOpen = false; }
 function renderReaderMode() {
   document.querySelectorAll('.seg-btn').forEach((b) => { const active = b.dataset.mode === state.mode; b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active)); });
   const a = state.analysis;
   const body = $('.reading-body');
   body.dataset.mode = state.mode;
   // Rebuild only the tokens, keeping the same sentence architecture.
-  for (const s of a.sentences) { const el = body.querySelector(`.sentence[data-sentence="${s.index}"]`); if (el) el.outerHTML = tokenizedSentence(s, state.mode); }
+  for (const s of a.sentences) { const el = body.querySelector(`.sentence-unit[data-sentence-unit="${s.index}"]`); if (el) el.outerHTML = tokenizedSentence(s, state.mode); }
   $('#legend-slot').innerHTML = state.mode === 'grammar' ? legendHtml() : '';
   $('#grammar-cards').hidden = state.mode !== 'grammar';
-  if (state.mode === 'grammar') $('#grammar-cards').innerHTML = grammarCardsHtml();
-  $('.tool-hint').innerHTML = `<span class="hint-pulse"></span>${state.mode === 'words' ? '轻点任意单词，查看释义与词族' : '看颜色认成分，点开句子卡片看结构'}`;
+  if (state.mode === 'grammar') { $('#grammar-cards').innerHTML = grammarCardsHtml(); $('#legend-slot').insertAdjacentHTML('beforeend', `<p class="grammar-guide"><b>怎么拆？</b> 点正文任意一句或下方句卡，选中的句子会单独显示结构详解。</p>`); }
+  $('.tool-hint').innerHTML = `<span class="hint-pulse"></span>${state.mode === 'words' ? '轻点任意单词，查看释义与词族' : '先选一个句子，再看它的结构拆解'}`;
   $('.paper-bottom').innerHTML = `<span class="paper-ornament">${icon('spark', 15)}</span><span>${state.mode === 'words' ? '点词看义，读懂每个细节。' : '先找主干，再看修饰。'}</span><span class="paper-ornament">${icon('spark', 15)}</span>`;
   for (const t of a.tokens) { if (t.roleGroup && state.selectedId === t.id) markSelected(t.id); }
   if (state.selectedId != null) markSelected(state.selectedId);
@@ -282,6 +310,68 @@ function openSheetMobile() {
   }
 }
 function pulse(id) { const el = document.querySelector(`.token[data-token="${id}"]`); if (!el) return; el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1300); }
+function openSentence(n) {
+  const i = state.analysis.sentences.findIndex((s) => s.index === n); if (i < 0) return;
+  if (state.activeSentence === n) { state.activeSentence = null; renderReaderMode(); return; }
+  state.activeSentence = n; state.activeClause = 0;
+  renderReaderMode();
+  const row = document.querySelector(`.sentence-toggle[data-sentence="${n}"]`);
+  row?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'center' });
+}
+function highlightSentence(n) {
+  document.querySelectorAll('.sentence.current').forEach(x => x.classList.remove('current'));
+  const node = document.querySelector(`.reading-body .sentence[data-sentence="${n}"]`); node?.classList.add('current');
+  document.querySelectorAll('.sentence-pick').forEach(b => { const on = Number(b.dataset.sentence) === n; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
+}
+function flashTokens(ids) {
+  ids = ids.filter((_,i) => i < 80).map(Number);
+  document.querySelectorAll('.token.flash').forEach(x => x.classList.remove('flash'));
+  ids.forEach((id) => document.querySelector(`.token[data-token="${id}"]`)?.classList.add('flash'));
+  const first = document.querySelector(`.token[data-token="${ids[0]}"]`); first?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'center' });
+  setTimeout(() => ids.forEach((id) => document.querySelector(`.token[data-token="${id}"]`)?.classList.remove('flash')), 1800);
+}
+function openClinic(n) {
+  const i = state.analysis.sentences.findIndex((s) => s.index === n); if (i < 0) return;
+  state.focusSentence = n; state.activeSentence = n; state.activeClause = 0;
+  if (state.sheetOpen) closeSheet();
+  if (state.mode !== 'grammar') { state.mode = 'grammar'; renderReaderMode(); }
+  highlightSentence(n);
+  let root = $('#clinic-root'); if (!root) { root = document.createElement('div'); root.id = 'clinic-root'; document.body.append(root); }
+  const s = state.analysis.sentences[i];
+  const prev = i > 0 ? state.analysis.sentences[i - 1] : null, next = i + 1 < state.analysis.sentences.length ? state.analysis.sentences[i + 1] : null;
+  const chips = (c) => (c.components || []).filter(x => !x.clause).map(x => `<button type="button" class="clinic-token" style="--rc:${ROLES[x.role]?.color || '#777'};--soft:${ROLES[x.role]?.soft || '#eee'}" data-action="clinic-highlight" data-ids="${x.ids.join(',')}"><b>${esc(x.label)}</b><span>${esc(x.text)}</span></button>`).join('');
+  root.innerHTML = `<div class="clinic-scrim" data-action="close-clinic"></div><aside class="sentence-clinic" role="dialog" aria-modal="true" aria-labelledby="clinic-title">
+    <div class="clinic-top"><div><span class="kicker">SENTENCE CLINIC · ${String(s.index).padStart(2,'0')} / ${String(state.analysis.sentences.length).padStart(2,'0')}</span><h2 id="clinic-title">单句精析</h2></div><button class="icon-btn" data-action="close-clinic" aria-label="关闭单句精析">${icon('x', 20)}</button></div>
+    <div class="clinic-scroll">
+      <div class="clinic-type">${esc(s.type)}</div>
+      <blockquote class="clinic-original">${esc(s.raw)}</blockquote>
+      <div class="clinic-map"><span>先分句</span>${s.clauses.map((c, ci) => `<button type="button" class="clinic-node ${state.activeClause === ci ? 'active' : ''}" data-clinic-node="${ci}"><i>${String(ci + 1).padStart(2,'0')}</i><b>${esc(c.type)}</b>${c.role === 'main' ? '' : `<small>${esc(clauseUse(c))}</small>`}</button>`).join('<span class="clinic-arrow">→</span>')}</div>
+      ${s.clauses.map((c, ci) => `<section class="clinic-section ${state.activeClause === ci ? 'focus' : ''}" data-clinic-block="${ci}">
+        <div class="clinic-section-title"><span>${ci + 1}</span><h3>${esc(c.type)}</h3>${c.role === 'main' ? '<em>主干</em>' : `<em>${esc(clauseUse(c))}</em>`}</div>
+        <p class="clinic-text">${esc(clauseSlice(s, c))}</p>
+        ${c.guide ? `<p class="clinic-guide"><span>${icon('spark', 14)} 引导词</span>${esc(c.guide)}</p>` : ''}
+        <div class="clinic-tokens">${chips(c) || '<p class="fragment-note">这个片段没有可以单独拆出的成分。</p>'}</div>
+        ${c.note ? `<p class="clinic-note">${esc(c.note)}</p>` : ''}
+      </section>`).join('')}
+      <section class="clinic-method"><b>这张图怎么看</b><p>先读每个分句，再看它充当什么。色块是<b>句子成分</b>（主语、谓语、宾语等）；<span>从句类型</span>是一个从句在整句里的<b>功能</b>。例如：宾语从句内部仍然可以有主语和谓语。</p></section>
+      ${s.notes.map(n => `<p class="syntax-note"><b>${esc(n.label)}</b>${esc(n.text)}</p>`).join('')}
+    </div>
+    <div class="clinic-foot"><button class="outline-btn small" data-action="clinic-prev" ${prev ? '' : 'disabled'}>${icon('arrowLeft', 16)} 上一句</button><span>${String(s.index).padStart(2,'0')} / ${String(state.analysis.sentences.length).padStart(2,'0')}</span><button class="dark-btn small" data-action="clinic-next" ${next ? '' : 'disabled'}>下一句 ${icon('arrow', 16)}</button></div>
+  </aside>`;
+  if (!matchMedia('(max-width: 960px)').matches) { document.body.classList.add('clinic-visible'); }
+  else { $('#word-dock')?.classList.remove('open'); document.board = false; }
+  root.querySelectorAll('[data-clinic-node]').forEach((btn) => btn.addEventListener('click', () => focusClinicClause(Number(btn.dataset.clinicNode))));
+  requestAnimationFrame(() => root.querySelector('[data-action="close-clinic"]')?.focus());
+  clearTimeout(toastTimer); $('#toast')?.classList.remove('show');
+  window.__clinicOpen = true;
+}
+function focusClinicClause(ci) {
+  const root = $('#clinic-root'); if (!root) return; state.activeClause = ci;
+  root.querySelectorAll('[data-clinic-node]').forEach((b) => b.classList.toggle('active', Number(b.dataset.clinicNode) === ci));
+  root.querySelectorAll('[data-clinic-block]').forEach((b) => b.classList.toggle('focus', Number(b.dataset.clinicBlock) === ci));
+  const row = document.querySelector(`.clause-chip[data-clause="${ci}"]`); if (row) { document.querySelectorAll('.clause-breakdown').forEach(x => x.classList.toggle('focus', Number(x.dataset.clauseBlock) === ci)); }
+  const target = root.querySelector(`[data-clinic-block="${ci}"]`); target?.scrollIntoView({behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'nearest'});
+}
 async function selectToken(id) {
   const token = state.analysis.tokens.find((t) => t.id === id); if (!token) return;
   if (state.selectedId === id && state.sheetOpen) { closeSheet(); return; }
@@ -430,6 +520,15 @@ document.addEventListener('click', async (e) => {
     const first = document.querySelector(`.token[data-token="${ids[0]}"]`); first?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'center' });
     setTimeout(() => ids.forEach((id) => document.querySelector(`.token[data-token="${id}"]`)?.classList.remove('flash')), 1900); return;
   }
+  if (action === 'open-sentences') {
+    const n = Number(el.dataset.sentence); openSentence(n); return;
+  }
+  if (action === 'close-sentence') { state.activeSentence = null; renderReaderMode(); return; }
+  if (action === 'open-clinic') { openClinic(Number(el.dataset.sentence)); return; }
+  if (action === 'select-clause') { state.activeClause = Number(el.dataset.clause); renderReaderMode(); return; }
+  if (action === 'clinic-prev' || action === 'clinic-next') { const n = state.activeSentence || state.analysis.sentences[0].index; const sentences = state.analysis.sentences; const at = sentences.findIndex(s => s.index === n); const next = sentences[Math.min(sentences.length - 1, Math.max(0, at + (action === 'clinic-next' ? 1 : -1)))]; if (next) openClinic(next.index); return; }
+  if (action === 'close-clinic') { state.focusSentence = null; window.__clinicOpen = false; $('#clinic-root')?.remove(); document.body.classList.remove('clinic-visible'); document.querySelectorAll('.sentence.current').forEach(x => x.classList.remove('current')); return; }
+  if (action === 'clinic-highlight') { const ids = el.dataset.ids.split(',').map(Number); closeClinicIfOpen(); requestAnimationFrame(() => flashTokens(ids)); return; }
   if (action === 'jump-sentence') { const sy = $('.syntax-card[data-card="'+el.dataset.sentence+'"]'); const inner = sy?.querySelector('.syntax-inner'); const wasCollapsed = inner && getComputedStyle(inner).display === 'none'; if (inner) inner.style.display = wasCollapsed ? 'block' : 'none'; sy?.classList.toggle('open', !!wasCollapsed); return; }
   if (action === 'copy-text') { try { await navigator.clipboard.writeText(state.analysis?.text || ''); toast('原文已复制'); } catch { const ta = document.createElement('textarea'); ta.value = state.analysis?.text || ''; document.body.append(ta); ta.select(); try { document.execCommand('copy'); toast('原文已复制'); } catch { toast('复制没成功，可以手动选择文本'); } ta.remove(); } return; }
   if (action === 'save-current') { toggleSave(); return; }
@@ -440,7 +539,8 @@ document.addEventListener('click', async (e) => {
   if (action === 'settings') { state.settingsOpen = true; renderSettings(); return; }
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if (state.settingsOpen) { closeSettings(); return; } if (state.sheetOpen && state.selectedId != null) closeSheet(); }
+  if (e.key === 'Escape') { if ($('#clinic-root')) { $('[data-action="close-clinic"]')?.click(); return; } if (state.settingsOpen) { closeSettings(); return; } if (state.sheetOpen && state.selectedId != null) closeSheet(); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.sentence-focusable') && !e.target.closest('.clinic-visible')) { e.preventDefault(); openSentence(Number(e.target.dataset.sentence)); }
   // Ctrl / Cmd + Enter starts reading from the composer.
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.activeElement?.id === 'article-input') $('[data-action="analyze"]')?.click();
 });
