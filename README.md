@@ -1,10 +1,16 @@
+<p align="center">
+  <img src="public/app-icon.png" width="112" height="112" alt="词间应用图标" />
+</p>
+
+<h1 align="center">词间 · CIJIAN READER</h1>
+
+<p align="center"><strong>把一篇英语，读透一点。</strong></p>
+
+<p align="center">给英语阅读理解练习用的在线精读小工具：把文章或题目粘进来，点单词看中文释义和词族，<br />再按颜色拆句子成分、分析从句。打开网页就能用，不用安装、不用注册。</p>
+
+<p align="center"><a href="https://evan-fc.github.io/English-assimilate/"><strong>打开词间网页 →</strong></a></p>
+
 ![词间 · CIJIAN READER](public/og-cover.png)
-
-# 词间 · CIJIAN READER
-
-> 把一篇英语，读透一点。
-
-**词间**是一个给英语阅读理解练习用的在线精读小工具：把英语文章或题目粘进来，点单词看中文释义，看词形和词族，还能按颜色拆句子成分、分析从句。打开网页就能用，不用安装、不用注册。
 
 ## 在线体验
 
