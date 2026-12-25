@@ -1,0 +1,8 @@
+node_modules/
+dist/
+tools/.cache/
+tests/__shots__/
+*.log
+.DS_Store
+打开词间.html
+词间-*.zip
