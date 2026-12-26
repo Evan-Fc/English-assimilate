@@ -112,8 +112,7 @@ console.log('320 reader overflow', await small.evaluate(() => document.documentE
 await small.screenshot({ path: out + '/12-reader-small.png' });
 // Custom pasted content and online fallback path (mocked transport for deterministic UI test).
 const custom = await setup({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
-custom.on('requestfailed', (r) => { if (!r.url().includes('mymemory') && !r.url().includes('cognitive.microsofttranslator')) errors.push('request failed: ' + r.url()); });
-await custom.route('https://api.cognitive.microsofttranslator.com/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ translations: [{ text: '偶然发现', to: 'zh-Hans' }] }]) }));
+custom.on('requestfailed', (r) => { if (!r.url().includes('mymemory')) errors.push('request failed: ' + r.url()); });
 await custom.route('https://api.mymemory.translated.net/get**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ responseStatus: 200, responseData: { translatedText: '偶然发现', match: 1 } }) }));
 await custom.goto(url, { waitUntil: 'networkidle' });
 await custom.locator('#article-input').fill('A zorptastic idea can feel quixotic. Do you agree?');

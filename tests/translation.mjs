@@ -34,23 +34,13 @@ async function open(viewport, { fail = false, endpoint = '' } = {}) {
     calls.push(q);
     await route.fulfill({ status:200, contentType:'application/json', body:JSON.stringify({ translatedText:fail ? '' : answer(q) }) });
   });
-  else {
-    await page.route('https://api.cognitive.microsofttranslator.com/**', async (route) => {
-      let q = '';
-      try { q = JSON.parse(route.request().postData() || '[]')?.[0]?.Text || ''; } catch {}
-      calls.push(q);
-      await route.fulfill({ status: fail ? 403 : 200, contentType:'application/json', body: JSON.stringify(fail
-        ? { error:{ code:403001, message:'quota exceeded' } }
-        : [{ translations:[{ text:answer(q), to:'zh-Hans' }] }]) });
-    });
-    await page.route('https://api.mymemory.translated.net/get**', async (route) => {
-      const q = new URL(route.request().url()).searchParams.get('q') || '';
-      calls.push(q);
-      await route.fulfill({ status: fail ? 429 : 200, contentType:'application/json', body: JSON.stringify(fail
-        ? { responseStatus:429, quotaFinished:true, responseData:{ translatedText:'MYMEMORY WARNING: USED ALL AVAILABLE FREE TRANSLATIONS' } }
-        : { responseStatus:200, responseData:{ translatedText:answer(q) } }) });
-    });
-  }
+  else await page.route('https://api.mymemory.translated.net/get**', async (route) => {
+    const q = new URL(route.request().url()).searchParams.get('q') || '';
+    calls.push(q);
+    await route.fulfill({ status: fail ? 429 : 200, contentType:'application/json', body: JSON.stringify(fail
+      ? { responseStatus:429, quotaFinished:true, responseData:{ translatedText:'MYMEMORY WARNING: USED ALL AVAILABLE FREE TRANSLATIONS' } }
+      : { responseStatus:200, responseData:{ translatedText:answer(q) } }) });
+  });
   await page.goto(url, { waitUntil:'networkidle' });
   await page.locator('[data-action="sample"]').click();
   await page.waitForSelector('.reading-body');
