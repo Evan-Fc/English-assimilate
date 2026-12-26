@@ -119,6 +119,12 @@ function validateTranslation(value, fallback = false) {
   if (!fallback && !/[\u3400-\u9fff]/.test(v)) return '';
   return v;
 }
+// MyMemory：匿名每天 5,000 字符；带上 de（联系邮箱）后 50,000 字符/天。
+// de 必须是独立的查询参数，不能和 langpair 一起被 encodeURIComponent 编码。
+const MYMEMORY_EMAIL = '3031341819@qq.com';
+function myMemoryUrl(text) {
+  return `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent('en|zh-CN')}&de=${encodeURIComponent(MYMEMORY_EMAIL)}`;
+}
 export async function lookupOnline(word, { signal } = {}) {
   if (!prefs.online) throw new Error('在线补查目前未开启。');
   if (!/^[a-zA-Z][a-zA-Z' -]{0,48}$/.test(word)) throw new Error('这个词需要先在原文里确认拼写。');
@@ -138,7 +144,7 @@ export async function lookupOnline(word, { signal } = {}) {
     } catch (e) { if (e.name === 'AbortError') throw e; lastError = e.message; }
   }
   try {
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(word)}&langpair=${encodeURIComponent('en|zh-CN&de=3031341819@qq.com')}`;
+    const url = myMemoryUrl(word);
     const res = await fetch(url, { signal });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) throw new Error(res.status === 429 ? '免费额度暂时用尽，稍后再试。' : '在线翻译暂时未响应。');
@@ -201,7 +207,7 @@ async function requestPassageChunk(text, { signal } = {}) {
   try {
     // MyMemory caps a single GET query at 500 characters (about 450 is safe once
     // whitespace/punctuation is encoded). Longer text is split by translateCached.
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent('en|zh-CN')}`;
+    const url = myMemoryUrl(text);
     const res = await fetch(url, { signal });
     const data = await res.json().catch(() => null);
     const raw = data?.responseData?.translatedText || '';
