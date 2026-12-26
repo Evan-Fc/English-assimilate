@@ -160,3 +160,153 @@ export function cacheOnline(rawKey, result) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(cache)); } catch {}
 }
 export function readCachedOnline(rawKey) { const c = cache['online:' + rawKey]; return c || null; }
+
+// Passage translation goes through the same optional relay as word lookup. MyMemory's
+// free endpoint accepts at most 500 characters per request, so callers split longer
+// paragraphs/sentences first. Translation is only attempted when the user asks for it.
+// A free GET request has a ~500-character ceiling; keep whole article requests
+// below a practical bound so a single tap doesn't fan out into hundreds of calls.
+const MAX_PASSAGE_CHARS = 12000;
+const CJK = /[\u3400-\u9fff]/;
+const PROVIDER_NOTICE = /MYMEMORY WARNING|QUERY LENGTH LIMIT|USED ALL AVAILABLE|INVALID LANGUAGE|NO QUERY SPECIFIED|PLEASE SELECT TWO LANGUAGES/i;
+function passageError(raw = '') {
+  if (/USED ALL AVAILABLE FREE TRANSLATIONS|QUOTA|TOO MANY REQUESTS|MYMEMORY WARNING/i.test(raw)) return '免费翻译额度或频率已达当前限额，请稍后再试，或在设置里配置自己的翻译线路。';
+  if (/LENGTH LIMIT|QUERY LENGTH|TOO LONG/i.test(raw)) return '这一段文本超过免费线路的长度上限，请缩短文本后重试。';
+  return '';
+}
+function safePassage(raw) {
+  if (typeof raw !== 'string') return { error: '翻译服务返回了无法识别的内容。' };
+  const v = raw.replace(/\r\n?/g, '\n').trim();
+  if (!v || v.length > 12000) return { error: '翻译服务返回了空结果或过长的内容，请重试。' };
+  if (PROVIDER_NOTICE.test(v) || /<\s*(?:script|iframe|img|html|body|a\b)|https?:\/\//i.test(v) || !CJK.test(v)) return { error: passageError(v) || '暂时没有拿到中文译文，请稍后重试。' };
+  return { text: v };
+}
+async function requestPassageChunk(text, { signal } = {}) {
+  if (!prefs.online) throw new Error('联网翻译目前未开启，请先在翻译设置中打开。');
+  let lastError = '';
+  if (prefs.endpoint) {
+    try {
+      const endpoint = prefs.endpoint.replace(/\/+$/, '');
+      const isGet = endpoint.includes('/get?') || endpoint.endsWith('/get');
+      const url = isGet ? endpoint + '&q=' + encodeURIComponent(text) + '&langpair=' + encodeURIComponent('en|zh-CN') : endpoint;
+      const res = await fetch(url, isGet ? { signal } : { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: text, source: 'en', target: 'zh', format: 'text', alternatives: 0 }) });
+      const data = await res.json().catch(() => null);
+      const raw = isGet ? (data?.responseData?.translatedText || data?.matches?.[0]?.translation) : (Array.isArray(data?.translatedText) ? data.translatedText.join('') : data?.translatedText || data?.result);
+      if (!res.ok) throw new Error(passageError(raw || data?.error || '') || `自设翻译线路返回 ${res.status}。`);
+      const checked = safePassage(raw);
+      if (checked.error) throw new Error(passageError(raw) || '自设翻译线路没有返回可用的中文译文。');
+      return { translated: checked.text, origin: '自设翻译线路' };
+    } catch (e) { if (e.name === 'AbortError') throw e; lastError = e.message; }
+  }
+  try {
+    // MyMemory caps a single GET query at 500 characters (about 450 is safe once
+    // whitespace/punctuation is encoded). Longer text is split by translateCached.
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent('en|zh-CN')}`;
+    const res = await fetch(url, { signal });
+    const data = await res.json().catch(() => null);
+    const raw = data?.responseData?.translatedText || '';
+    if (res.status === 429 || data?.quotaFinished || data?.responseStatus === 429) throw new Error('免费翻译额度或频率已达当前限额，请稍后再试，或在设置里配置自己的翻译线路。');
+    if (/LENGTH LIMIT|QUERY LENGTH/i.test(raw)) throw new Error('这一段文本超过免费线路的长度上限，请缩短文本后重试。');
+    if (/MYMEMORY WARNING|USED ALL AVAILABLE/i.test(raw)) throw new Error('免费翻译额度或频率已达当前限额，请稍后再试，或在设置里配置自己的翻译线路。');
+    if (!res.ok || !data) throw new Error('在线翻译暂时未响应，请稍后重试。');
+    const checked = safePassage(raw);
+    if (checked.error) throw new Error(passageError(raw) || checked.error);
+    return { translated: checked.text, origin: 'MyMemory 在线翻译' };
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    if (e.message && (/额度|限额|长度|译文|翻译线路/.test(e.message))) throw e;
+    const hint = lastError ? `（自设线路：${lastError}）` : '';
+    throw new Error(/Failed to fetch|NetworkError|Load failed|fetch/i.test(e.message || '') ? '无法连接在线翻译，请检查网络，或稍后重试。' : '在线翻译暂时未响应，请稍后重试。' + hint);
+  }
+}
+export async function translateText(text, { signal } = {}) {
+  const source = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!source) throw new Error('这段内容没有可翻译的英文。');
+  if (source.length > MAX_PASSAGE_CHARS) throw new Error('文章过长，请分成较小的部分再翻译。');
+  if (!prefs.online) throw new Error('联网翻译目前未开启，请先在翻译设置中打开。');
+  let translated = '';
+  let origin = '';
+  for (const chunk of splitPassage(source, 450)) {
+    const result = await requestPassageChunk(chunk, { signal });
+    // Keep paragraphs legible: CJK output does not need spaces, but separate chunks
+    // whose boundary was a sentence end should not run into each other either.
+    const prev = translated.at(-1) || '', first = result.translated[0] || '';
+    const punct = /[。！？；：，、”’）》]/;
+    translated += translated && !punct.test(prev) && !punct.test(first) ? ' ' + result.translated : result.translated;
+    origin = result.origin;
+  }
+  return { translated, origin, source };
+}
+// Whole article: translate each native paragraph separately so the Chinese
+// result keeps the same paragraph breaks as the source. Already translated
+// paragraphs are reused without sending them again (including local cache).
+export async function translateArticle(paragraphs, { read = readCachedPassage, signal } = {}) {
+  const sources = (paragraphs || []).map((p) => String(p || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (!sources.length) throw new Error('这篇内容没有可翻译的英文。');
+  if (sources.reduce((n, p) => n + p.length, 0) > MAX_PASSAGE_CHARS) throw new Error('全文较长，请分篇翻译，或先翻译需要的段落。');
+  const parts = [];
+  let origin = '', reused = 0;
+  for (const source of sources) {
+    const hit = read(source);
+    if (hit?.translated) { parts.push(hit.translated); origin = hit.origin || origin; reused++; continue; }
+    const r = await translateText(source, { signal });
+    parts.push(r.translated); origin = r.origin;
+  }
+  return { translated: parts.join('\n\n'), origin, source: sources.join('\n\n'), reused, translatedCount: sources.length - reused };
+}
+// Split at the strongest natural boundary that fits. Lossless after whitespace normalization.
+export function splitPassage(text, max = 450) {
+  let rest = String(text || '').replace(/\s+/g, ' ').trim();
+  const limit = Math.max(40, Math.min(450, max));
+  const out = [];
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit + 1);
+    let cut = -1;
+    // Prefer a sentence end inside the window, then a semicolon/comma, then a space.
+    for (let i = window.length - 1; i >= 0; i--) {
+      if (!/[.!?。！？]/.test(window[i])) continue;
+      let j = i + 1;
+      while (j < window.length && /["'”’)\]]/.test(window[j])) j++;
+      if (j >= window.length || /\s/.test(window[j])) { cut = j; break; }
+    }
+    if (cut <= 0) { const semi = rest.lastIndexOf(';', limit); if (semi > limit * 0.55) cut = semi + 1; }
+    if (cut <= 0) { const comma = rest.lastIndexOf(',', limit); if (comma > limit * 0.55) cut = comma + 1; }
+    if (cut <= 0) cut = rest.lastIndexOf(' ', limit) + 1;
+    if (cut <= Math.floor(limit * 0.3)) cut = limit;
+    const piece = rest.slice(0, cut).trim();
+    if (piece) out.push(piece);
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+// Completed sentence translations are reusable across articles and offline re-reads.
+// Only successful Chinese results are kept; failures are never cached.
+const PASSAGE_KEY = 'cijian.translations.v1';
+const PASSAGE_LIMIT = 240;
+let passageCache;
+try { passageCache = JSON.parse(localStorage.getItem(PASSAGE_KEY) || '{}'); } catch { passageCache = {}; }
+if (!passageCache || typeof passageCache !== 'object' || Array.isArray(passageCache)) passageCache = {};
+const passageKey = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+export function readCachedPassage(text) {
+  const entry = passageCache[passageKey(text)];
+  return entry && typeof entry.translated === 'string' && entry.translated ? entry : null;
+}
+export function cachePassage(text, result) {
+  if (!result || typeof result.translated !== 'string' || !result.translated.trim()) return;
+  passageCache[passageKey(text)] = { translated: result.translated, origin: result.origin || '在线翻译', cachedAt: Date.now() };
+  const keys = Object.keys(passageCache);
+  if (keys.length > PASSAGE_LIMIT) {
+    keys.sort((a, b) => (passageCache[a].cachedAt || 0) - (passageCache[b].cachedAt || 0));
+    for (const k of keys.slice(0, keys.length - PASSAGE_LIMIT)) delete passageCache[k];
+  }
+  try { localStorage.setItem(PASSAGE_KEY, JSON.stringify(passageCache)); }
+  catch {
+    // Storage full: drop the oldest half and retry once. Failure to persist never
+    // discards the translation already shown in memory.
+    const old = Object.keys(passageCache).sort((a, b) => (passageCache[a].cachedAt || 0) - (passageCache[b].cachedAt || 0));
+    for (const k of old.slice(0, Math.ceil(old.length / 2))) delete passageCache[k];
+    try { localStorage.setItem(PASSAGE_KEY, JSON.stringify(passageCache)); } catch {}
+  }
+}

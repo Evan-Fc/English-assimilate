@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze } from '../src/analyzer.js';
-import { lookupLocal, lookupOnline, cacheOnline, readCachedOnline, setSource } from '../src/lexicon.js';
+import { lookupLocal, lookupOnline, cacheOnline, readCachedOnline, setSource, splitPassage, translateText, translateArticle, readCachedPassage, cachePassage } from '../src/lexicon.js';
+import { roleForTokens, coloredWords } from '../src/passage-view.js';
 
 const one = (text) => analyze(text).sentences[0];
 const roles = (s) => s.tokens.filter((t) => t.isWord).map((t) => `${t.raw}:${t.role}`);
@@ -112,6 +113,57 @@ test('online fallback is isolated from local hits; errors are clear', async () =
   globalThis.fetch = async () => ({ ok:false, status:429, json:async () => ({ responseStatus:429 }) });
   await assert.rejects(() => lookupOnline('anotherfixtureword'), /稍后再试|额度/);
   globalThis.fetch = originalFetch; globalThis.localStorage = original;
+});
+
+test('passage translation splits long English at natural boundaries without losing words', () => {
+  const long = Array.from({ length: 22 }, (_, i) => `Sentence number ${i + 1} explains why this idea matters.`).join(' ');
+  const pieces = splitPassage(long, 450);
+  assert.ok(pieces.length >= 2);
+  assert.ok(pieces.every((p) => p.length <= 450 && p.length > 0));
+  assert.equal(pieces.join(' ').replace(/\s+/g, ' '), long.replace(/\s+/g, ' ').trim());
+  assert.match(pieces[0], /Sentence number \d+ explains why this idea matters\.$/);
+  const noSpaces = 'A'.repeat(910);
+  assert.equal(splitPassage(noSpaces, 450).join(''), noSpaces);
+});
+
+test('passage translation keeps paragraph breaks, reuses a finished paragraph and never caches failures', async () => {
+  const oldStorage = globalThis.localStorage, oldFetch = globalThis.fetch;
+  const store = new Map();
+  globalThis.localStorage = { getItem:(k) => store.get(k) ?? null, setItem:(k,v) => store.set(k,v) };
+  setSource({ online:true, endpoint:'' });
+  const queries = [];
+  globalThis.fetch = async (url) => {
+    const q = decodeURIComponent(new URL(url).searchParams.get('q'));
+    queries.push(q);
+    return { ok:true, status:200, json:async () => ({ responseStatus:200, responseData:{ translatedText:q.startsWith('A') ? '甲段译文。' : '乙段译文。' } }) };
+  };
+  const result = await translateArticle(['A short paragraph.', 'B short paragraph.']);
+  cachePassage('A short paragraph.', { translated:'甲段译文。', origin:'MyMemory 在线翻译' });
+  cachePassage('B short paragraph.', { translated:'乙段译文。', origin:'MyMemory 在线翻译' });
+  assert.equal(result.translated, '甲段译文。\n\n乙段译文。');
+  assert.equal(result.reused, 0);
+  const again = await translateArticle(['A short paragraph.', 'B short paragraph.'], { read:readCachedPassage });
+  assert.equal(again.reused, 2); assert.equal(queries.length, 2, 'both paragraphs come from local cache');
+  globalThis.fetch = async () => ({ ok:false, status:429, json:async () => ({ responseStatus:429, quotaFinished:true, responseData:{ translatedText:'MYMEMORY WARNING: USED ALL AVAILABLE FREE TRANSLATIONS' } }) });
+  await assert.rejects(() => translateText('An unavailable but valid sentence.'), /额度|限额|稍后/);
+  assert.equal(readCachedPassage('An unavailable but valid sentence.'), null);
+  globalThis.fetch = async () => ({ ok:true, status:200, json:async () => ({ responseStatus:403, responseData:{ translatedText:'QUERY LENGTH LIMIT EXCEEDED. MAX ALLOWED QUERY : 500 CHARS' } }) });
+  await assert.rejects(() => translateText('A different valid sentence.'), /长度|缩短/);
+  settingsOff: { setSource({ online:false }); await assert.rejects(() => translateText('Never sent offline.'), /未开启/); }
+  globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; setSource({ online:true });
+});
+
+test('longest role groups own the tint in a colored sentence, including determiners', () => {
+  const s = one('That quiet moment of discovery is what makes the journey worthwhile.');
+  const roles = roleForTokens(s);
+  const roleOf = (word) => roles.get(s.tokens.find((t) => t.raw === word).id);
+  assert.equal(roleOf('That'), 'subject'); assert.equal(roleOf('discovery'), 'subject');
+  assert.equal(roleOf('is'), 'predicate'); assert.equal(roleOf('makes'), 'predicate');
+  assert.equal(roleOf('journey'), 'object'); assert.equal(roleOf('worthwhile'), 'comp');
+  const html = coloredWords(s.tokens, { roleFor:(t) => roles.get(t.id) || 'other', tabbable:false });
+  assert.ok(html.includes('word-block block-subject')); assert.ok(html.includes('word-block block-predicate'));
+  assert.ok(html.includes('data-action="trans-word"')); assert.ok(html.includes('data-token="9"'));
+  assert.ok(html.includes('>journey</button>'));
 });
 
 test('few word-family entries are available for common words', async () => {

@@ -26,6 +26,9 @@ const paths = {
   chevron: '<path d="m7 10 5 5 5-5"/>',
   seed: '<path d="M12 21V11M12 11C12 6 7 3 3 4c0 5 4 8 9 7ZM12 14c0-4 4-7 9-7 0 5-4 8-9 7Z"/>',
   cloud: '<path d="M7 18a4 4 0 0 1-.7-7.9 6.2 6.2 0 0 1 11.9 1.6A3.5 3.5 0 0 1 18 18H7Z"/>',
+  translate: '<path d="M4 5h10M9 3v2M5.5 5c.5 4 2.6 6.8 6.5 8M12.5 5c-1.1 3.8-3.6 6.8-8 8"/><path d="m13 20 3.5-9 3.5 9M14.3 17h4.4"/>',
+  paragraph: '<path d="M13 4H8a4 4 0 0 0 0 8h2M11 4v16M15 4v16M19 4v16M4 20h16"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
 };
 export const icon = (name, size = 20, extra = '') =>
   `<svg class="icon ${extra}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.spark}</svg>`;

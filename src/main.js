@@ -1,7 +1,8 @@
 import './styles.css';
 import { icon } from './icons.js';
+import { paragraphsOf, roleForTokens, coloredWords, roleLegendHtml, quickGloss } from './passage-view.js';
 import { analyze, ROLES, PUNCT_INFO, esc as esc } from './analyzer.js';
-import { lookupLocal, lookupOnline, readCachedOnline, cacheOnline, relationsFor, getSource, setSource } from './lexicon.js';
+import { lookupLocal, lookupOnline, readCachedOnline, cacheOnline, relationsFor, getSource, setSource, translateText, readCachedPassage, cachePassage, translateArticle } from './lexicon.js';
 
 const SAMPLE = `Curiosity often begins with a simple question. When we pay attention to small things, ordinary moments can become surprising discoveries. Reading widely not only broadens our minds but also helps us understand people whose lives are different from our own.
 
@@ -25,6 +26,7 @@ const state = {
   lookup: null, related: null, loading: false, lookupError: '', showAllDefs: false, history: [], saved: [], toast: null,
   settingsOpen: false, source: getSource(), busy: false, highlightRole: null, lookupLoading: false,
   activeSentence: null, activeClause: 0, panelMode: 'word', focusSentence: null,
+  translation: { loaded: false, panels: {}, hover: null, pinned: null }, previousMode: 'words',
 };
 function loadStored() {
   try { state.theme = localStorage.getItem(THEME) || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); } catch {}
@@ -138,7 +140,8 @@ function startAnalysis(text, id = state.currentId, savedTitle = '') {
   requestAnimationFrame(() => setTimeout(() => {
     try {
       const result = analyze(text);
-      state.analysis = result; state.title = savedTitle || titleFrom(text); state.currentId = id || 'r' + Date.now(); state.selectedId = null; state.lookup = null; state.related = null; state.sheetOpen = false; state.history = []; state.mode = 'words'; state.showAllDefs = false; state.highlightRole = null; state.lookupError = ''; state.lookupLoading = false; state.activeSentence = 0; state.activeClause = 0; state.panelMode = 'word'; state.focusSentence = null;
+      state.analysis = result; state.title = savedTitle || titleFrom(text); state.currentId = id || 'r' + Date.now(); state.selectedId = null; state.lookup = null; state.related = null; state.sheetOpen = false; state.history = []; state.mode = 'words'; state.showAllDefs = false; state.highlightRole = null; state.lookupError = ''; state.lookupLoading = false; state.activeSentence = null; state.activeClause = 0; state.panelMode = 'word'; state.focusSentence = null;
+      state.translation = { loaded: false, panels: {}, hover: null, pinned: null }; state.previousMode = 'words';
       try { localStorage.setItem(DRAFT, text); } catch {}
       go('reader');
       toast(`解析完成 · ${result.wordCount} 个词，${result.sentences.length} 个句子`);
@@ -156,6 +159,8 @@ function go(view, push = true) {
   if (view === 'home') renderHome(); else if (view === 'library') renderLibrary(); else renderReader();
   if (view !== 'reader') window.scrollTo({ top: 0, behavior: 'instant' });
 }
+window.addEventListener('resize', dismissTextPop);
+window.addEventListener('scroll', (e) => { if (textPop && (e.target === document || (e.target instanceof Element && !e.target.closest('.word-pop, .sentence-clinic')))) dismissTextPop(); }, true);
 window.addEventListener('popstate', (e) => { const v = e.state?.view || location.hash.replace('#','') || 'home'; if (v === 'reader' && !state.analysis) go('home', false); else { state.view = v; if (v === 'home') renderHome(); else if (v === 'library') renderLibrary(); else renderReader(); } if (v === 'reader') window.scrollTo({ top: 0, behavior: 'instant' }); });
 function renderLibrary() {
   const rows = state.saved.map((a) => {
@@ -177,10 +182,8 @@ function renderLibrary() {
 function renderReader() {
   if (!state.analysis) { go('home', false); return; }
   const a = state.analysis;
-  const paragraphs = [];
-  let lastLine = -1;
-  for (const s of a.sentences) { if (s.line === lastLine) paragraphs.at(-1).sentences.push(s); else { paragraphs.push({ sentences:[s], line:s.line }); lastLine = s.line; } }
-  const body = paragraphs.map((p) => `<p class="reading-line">${p.sentences.map((s) => tokenizedSentence(s, state.mode)).join(' ')}</p>`).join('');
+  const paragraphs = paragraphsOf(a);
+  const body = state.mode === 'reading' ? readingHtml(paragraphs) : paragraphs.map((p) => `<p class="reading-line">${p.sentences.map((s) => tokenizedSentence(s, state.mode)).join(' ')}</p>`).join('');
   app.innerHTML = `${pageHeader('reader')}
     <div class="reader-progress" aria-hidden="true"><i></i></div>
     <main class="reader-layout">
@@ -190,13 +193,14 @@ function renderReader() {
           <div class="segmented" role="group" aria-label="阅读视图">
             <button class="seg-btn ${state.mode === 'words' ? 'active' : ''}" data-action="set-mode" data-mode="words" aria-pressed="${state.mode === 'words'}">${icon('book', 17)}<span>点词</span></button>
             <button class="seg-btn ${state.mode === 'grammar' ? 'active' : ''}" data-action="set-mode" data-mode="grammar" aria-pressed="${state.mode === 'grammar'}">${icon('sentence', 17)}<span>句式</span></button>
+            <button class="seg-btn ${state.mode === 'reading' ? 'active' : ''}" data-action="set-mode" data-mode="reading" aria-pressed="${state.mode === 'reading'}">${icon('translate', 17)}<span>对照</span></button>
           </div>
-          <div class="tool-hint"><span class="hint-pulse"></span>${state.mode === 'words' ? '轻点任意单词，查看释义与词族' : '先选一个句子，再看它的结构拆解'}</div>
+          <div class="tool-hint"><span class="hint-pulse"></span>${state.mode === 'words' ? '轻点任意单词，查看释义与词族' : state.mode === 'grammar' ? '先选一个句子，再看它的结构拆解' : '中英对照，整句、整段、全文随时翻'}</div>
           <button class="icon-btn tool-copy" data-action="copy-text" aria-label="复制原文" title="复制原文">${icon('copy', 19)}</button>
         </div>
-        <div id="legend-slot">${state.mode === 'grammar' ? legendHtml() : ''}</div>
-        <article class="paper" aria-label="文章内容"><div class="paper-folio"><span>CIJIAN · CLOSE READING</span><span>VOL. ${String(a.sentences.length).padStart(2,'0')}</span></div><div class="reading-body" data-mode="${state.mode}">${body}</div>
-          <div class="paper-bottom"><span class="paper-ornament">${icon('spark', 15)}</span><span>${state.mode === 'words' ? '点词看义，读懂每个细节。' : '先找主干，再看修饰。'}</span><span class="paper-ornament">${icon('spark', 15)}</span></div>
+        <div id="legend-slot">${state.mode === 'grammar' ? legendHtml() : state.mode === 'reading' ? readingLegendHtml() : ''}</div>
+        <article class="paper" aria-label="文章内容" data-reading-view="${state.mode === 'reading' ? 'bilingual' : 'original'}"><div class="paper-folio"><span>CIJIAN · CLOSE READING</span><span>VOL. ${String(a.sentences.length).padStart(2,'0')}</span></div><div class="reading-body" data-mode="${state.mode}">${body}</div>
+          <div class="paper-bottom"><span class="paper-ornament">${icon('spark', 15)}</span><span>${state.mode === 'words' ? '点词看义，读懂每个细节。' : state.mode === 'grammar' ? '先找主干，再看修饰。' : '读懂原文，也读懂它的中文。'}</span><span class="paper-ornament">${icon('spark', 15)}</span></div>
         </article>
         <section id="grammar-cards" class="grammar-cards" ${state.mode !== 'grammar' ? 'hidden' : ''}>${state.mode === 'grammar' ? grammarCardsHtml() : ''}</section>
         <div class="reader-end"><div><span class="kicker">ONE READING AT A TIME</span><p>这一篇，读完了吗？</p></div><div class="end-actions"><button class="outline-btn" type="button" data-action="copy-text">${icon('copy', 17)}<span>复制原文</span></button><button class="outline-btn" type="button" data-action="save-current">${icon(state.saved.some((x) => x.id === state.currentId) ? 'check' : 'save', 17)}<span>${state.saved.some((x) => x.id === state.currentId) ? '已收藏' : '收藏这篇'}</span></button><button class="dark-btn" type="button" data-action="sample"><span>换一篇读</span>${icon('arrow', 18)}</button></div></div>
@@ -227,7 +231,65 @@ function legendHtml() {
 }
 function sentenceChips(c) {
   const parts = (c.components || []).filter((x) => !x.clause);
-  return parts.length ? `<div class="structure-chips">${parts.map((x) => `<button type="button" class="structure-chip" style="--rc:${ROLES[x.role]?.color || '#777'};--soft:${ROLES[x.role]?.soft || '#eee'}" data-action="highlight-part" data-role="${x.role}" data-ids="${x.ids.slice(0,24).join(',')}" title="点这组成分，在原文里定位它"><b>${esc(x.label)}</b><span>${esc(x.text)}</span></button>`).join('')}</div>` : '';
+  return parts.length ? `<div class="structure-chips">${parts.map((x) => `<button type="button" class="structure-chip" style="--rc:${ROLES[x.role]?.color || '#777'};--soft:${ROLES[x.role]?.soft || '#eee'}" data-action="local-highlight" data-role="${x.role}" data-ids="${x.ids.slice(0,24).join(',')}" title="点这组成分，在当前句内高亮"><b>${esc(x.label)}</b><span>${esc(x.text)}</span></button>`).join('')}</div>` : '';
+}
+function tr(kind, index) { return state.translation?.panels?.[kind + ':' + index] || null; }
+function setTr(kind, index, patch) {
+  if (!state.translation) state.translation = { loaded: true, panels: {}, hover: null, pinned: null };
+  const key = kind + ':' + index;
+  state.translation.panels[key] = { ...(state.translation.panels[key] || {}), ...patch };
+  return state.translation.panels[key];
+}
+function readingLegendHtml() {
+  return `<div class="legend reading-key"><span class="legend-title">${icon('layers', 16)} 三层翻译</span><span class="reading-key-item"><i class="key-dot key-sentence"></i>点英文句子 <b>看整句</b></span><span class="reading-key-item"><i class="key-dot key-paragraph"></i>点中文段落 <b>看整段</b></span><span class="reading-key-item"><i class="key-dot key-article"></i>顶部 <b>看全文</b></span><span class="legend-tip">译文按需联网，成功后暂存在本机</span></div>`;
+}
+function readingHtml(paragraphs) {
+  const article = tr('article', 0);
+  return `<div class="bilingual">
+    <div class="translation-bar">
+      <div><span class="kicker">READ IN TWO LANGUAGES</span><h2>读懂每一句，也读懂整篇。</h2><p>有色底纹直接对应主语、谓语、宾语等成分。点英文句子看整句中文，点整段或全文按钮获取对应译文。</p></div>
+      <button type="button" class="trans-article-btn ${article?.status === 'done' ? 'done' : ''}" data-action="translate-article">${article?.status === 'loading' ? '<i class="spinner"></i> 正在翻译全文…' : article?.status === 'done' ? `${icon('check', 16)} 全文译文已就绪` : `${icon('layers', 17)} 翻译全文`}</button>
+    </div>
+    <div class="bilingual-body">${paragraphs.map((p) => paragraphHtml(p)).join('')}</div>
+    ${article?.status === 'done' ? `<section class="article-translation" aria-label="全文翻译"><div class="article-translation-head"><div><span class="kicker">FULL TRANSLATION</span><h3>全文译文</h3></div><button type="button" class="text-btn" data-action="copy-translation" data-kind="article" data-index="0">${icon('copy', 15)} 复制全文译文</button></div><div class="article-translation-body">${article.translated.split(/\n+/).filter((x) => x.trim()).map((p) => `<p>${esc(p)}</p>`).join('')}</div><p class="translation-origin">${icon('spark', 13)} ${esc(article.origin || '在线翻译')} · 机器初译，请对照原文核对。</p></section>` : article?.status === 'error' ? `<div class="translation-error" role="status"><span>${icon('info', 16)} ${esc(article.error || '全文翻译暂时没成功，请稍后再试。')}</span><button type="button" class="outline-btn small" data-action="translate-article">重试全文翻译</button></div>` : ''}
+    <p class="translation-foot">${icon('info', 14)} 英文和词义在浏览器内解析；中文译文来自免费在线翻译服务，仅点击时发送对应片段。</p>
+  </div>`;
+}
+function paragraphHtml(p) {
+  const pIndex = p.sentences[0]?.index ?? 0;
+  const pt = tr('paragraph', pIndex);
+  return `<section class="bilingual-para" data-bilingual-para="${pIndex}">
+    <div class="bilingual-source">${p.sentences.map((s) => bilingualSentenceHtml(s)).join(' ')}</div>
+    <button type="button" class="paragraph-translation ${pt?.status === 'done' ? 'done' : ''}" data-action="translate-paragraph" data-paragraph="${pIndex}" aria-expanded="${pt?.status === 'done'}">
+      <span class="para-trans-label">${pt?.status === 'loading' ? '<i class="spinner"></i> 正在翻译这一段…' : pt?.status === 'done' ? `整段译文 · ${p.sentences.length} 句` : pt?.status === 'error' ? '整段翻译失败，点此重试' : `${icon('paragraph', 15)} 点这里翻译整段`}</span>
+      ${pt?.status === 'done' ? `<span class="para-translation-text">${esc(pt.translated)}</span>` : ''}
+    </button>
+    ${pt?.status === 'error' ? `<p class="inline-trans-error" role="status">${esc(pt.error || '暂时没有拿到译文')} <button type="button" class="retry-inline" data-action="translate-paragraph" data-paragraph="${pIndex}">${icon('rotate', 12)} 重试</button></p>` : ''}
+  </section>`;
+}
+function bilingualSentenceHtml(s) {
+  const tt = tr('sentence', s.index);
+  return `<span class="bilingual-sentence-wrap">
+    <span class="grammar-sentence-wrap-inline"><span class="grammar-sentence ${tt?.status === 'done' ? 'translated' : ''}" data-action="translate-sentence" data-sentence="${s.index}">${coloredWords(s.tokens, { roleFor: (t) => t.role || 'other', kind: 'sentence' })}</span><button type="button" class="sentence-trans-btn" data-action="translate-sentence" data-sentence="${s.index}" aria-label="翻译第 ${s.index} 句" title="翻译这一句">${icon('translate', 13)}</button></span>
+    ${tt?.status === 'loading' ? `<span class="sentence-translation loading" role="status"><i class="spinner"></i> 正在翻译这一句…</span>` : tt?.status === 'done' ? `<span class="sentence-translation" role="status">${esc(tt.translated)}</span>` : tt?.status === 'error' ? `<span class="sentence-translation error" role="status">${esc(tt.error || '这一句暂时没有翻译成功')} <button type="button" class="retry-inline" data-action="translate-sentence" data-sentence="${s.index}">${icon('rotate', 12)} 重试</button></span>` : ''}
+  </span>`;
+}
+function sentenceTranslationBlock(s) {
+  const tt = tr('sentence', s.index);
+  if (!tt) return `<div class="sentence-trans-card idle"><p>整句中文译文会显示在这里，可用它核对词义和从句意思。</p><button type="button" class="primary-btn compact trans-button" data-action="translate-sentence" data-sentence="${s.index}">${icon('translate', 17)} 翻译这一句</button><span class="trans-privacy">仅翻译这一句 · 联网获取 · 成功后自动保存</span></div>`;
+  return `<div class="sentence-trans-card ${tt.status}" aria-live="polite">
+    <div class="sentence-trans-head"><span>${icon('translate', 14)} 整句翻译</span>${tt.status === 'done' ? `<small>${esc(tt.origin || '在线翻译')}</small>` : ''}</div>
+    ${tt.status === 'loading' ? `<p class="trans-loading"><i class="spinner"></i> 正在翻译整句，请稍候…</p>` : tt.status === 'error' ? `<p class="trans-failed">${esc(tt.error || '这次没翻成功，请稍后重试。')}</p><button type="button" class="outline-btn small" data-action="translate-sentence" data-sentence="${s.index}">${icon('rotate', 15)} 重试这一句</button>` : `<p class="sentence-trans-text">${esc(tt.translated)}</p><div class="sentence-trans-actions"><span>参考译文，请对照原句核对。</span><button type="button" class="text-btn" data-action="copy-translation" data-kind="sentence" data-index="${s.index}">${icon('copy', 14)} 复制译文</button></div>`}
+  </div>`;
+}
+function coloredSentenceControls(s, kind) {
+  const roles = roleForTokens(s);
+  return `<div class="grammar-sentence-panel" data-grammar-sentence="${kind}-${s.index}">${coloredWords(s.tokens, { roleFor: (t) => roles.get(t.id) || t.role || 'other', kind })}</div>`;
+}
+function coloredSlice(s, c, kind) {
+  const tokens = s.tokens.filter((t) => t.index >= c.start && t.index < c.end);
+  const roles = roleForTokens(s);
+  return coloredWords(tokens, { roleFor: (t) => roles.get(t.id) || t.role || 'other', kind });
 }
 function grammarCardsHtml() {
   return `<div class="clinic-head"><div><span class="kicker">SENTENCE BY SENTENCE</span><h2>一句一句，拆开看。</h2></div><span class="clinic-count">${state.analysis.sentences.length} 句 · 点选精析</span></div>` + state.analysis.sentences.map((s) => {
@@ -240,21 +302,22 @@ function grammarCardsHtml() {
         <span class="sentence-chevron">${icon('chevron', 18)}</span>
       </button>
       ${open ? `<div class="sentence-detail" id="sentence-detail-${s.index}">
-        <div class="clinic-sentence"><span>原句</span><p>${esc(s.raw)}</p></div>
+        ${sentenceTranslationBlock(s)}
+        <div class="clinic-detail-original"><span>原句 · 点任意色块，在本句高亮</span>${coloredSentenceControls(s, 'detail')}</div>
         <div class="clause-map" aria-label="分句结构">${s.clauses.map((c, ci) => `<button type="button" class="clause-chip ${state.activeClause === ci ? 'active' : ''}" data-action="select-clause" data-clause="${ci}" aria-pressed="${state.activeClause === ci}"><i>${ci + 1}</i><span>${esc(c.type)}</span>${c.role === 'main' ? '' : `<small>在${c.type.includes('从句')?'主句':'句中'}中：${clauseUse(c)}</small>`}</button>`).join('<span class="clause-plus">＋</span>')}</div>
         ${s.clauses.map((c, ci) => `<section class="clause-breakdown ${state.activeClause === ci ? 'focus' : ''}" data-clause-block="${ci}">
           <div class="breakdown-head"><span class="breakdown-no">分句 ${ci + 1}</span><b>${esc(c.type)}</b>${c.role !== 'main' ? `<em>${esc(clauseUse(c))}</em>` : ''}</div>
-          <p class="breakdown-text">${esc(clauseSlice(s, c))}</p>
+          <div class="breakdown-text">${coloredSlice(s, c, 'detail')}</div>
           ${c.guide ? `<p class="breakdown-guide"><span>${icon('spark', 14)} 引导词</span>${esc(c.guide)}</p>` : ''}
           ${sentenceChips(c) || `<p class="fragment-note">该片段没有可独立拆出的完整成分。</p>`}
           ${c.note ? `<p class="clause-explain">${esc(c.note)}</p>` : ''}
         </section>`).join('')}
-        <div class="clause-legend"><b>怎么读这张图</b><span>色块上的字 = 句中成分；点任意色块，原文会定位到对应的词。</span></div>
+        <div class="clause-legend"><b>怎么读这张图</b><span>色块上的字 = 句中成分；点色块或原句里的单词，只在当前句与当前面板内高亮。</span></div>
         ${s.notes.filter((n) => n.label !== '提示').map((n) => `<p class="syntax-note"><b>${esc(n.label)}</b>${esc(n.text)}</p>`).join('')}
         <div class="detail-actions"><button type="button" class="outline-btn small" data-action="open-clinic" data-sentence="${s.index}">${icon('expand', 16)} 精析这一句</button><button type="button" class="text-btn" data-action="close-sentence">收起这句</button></div>
       </div>` : ''}
     </article>`;
-  }).join('') + `<p class="grammar-disclaimer">${icon('info', 15)}<span>成分与从句由本地规则自动推断；省略、倒装和多义结构可能存在不同理解，请结合语境核对。</span></p>`;
+  }).join('') + `<p class="grammar-disclaimer">${icon('info', 15)}<span>成分与从句由本地规则自动推断；省略、倒装和多义结构可能存在不同理解，请结合语境核对。中文译文为机器参考，以原文为准。</span></p>`;
 }
 function clauseUse(c) {
   return ({'状语从句':'作状语，修饰主句谓语或全句','时间状语从句':'作时间状语，修饰主句动作','地点状语从句':'作地点状语，说明动作发生的位置','让步状语从句':'作让步状语，表示“虽然 / 尽管”','原因状语从句':'作原因状语，说明主句动作的原因','条件状语从句':'作条件状语，说明动作发生的条件','目的状语从句':'作目的状语，说明动作的目的','结果状语从句':'作结果状语，说明动作产生的结果','比较状语从句':'作比较状语，引出比较对象','主语从句':'整体作主语，主句谓语与整个从句搭配','宾语从句':'整体作宾语，可作动词宾语或介词宾语','表语从句':'位于系动词后，说明主语的内容','定语从句':'修饰前面的名词或代词，说明“哪一个 / 什么样的”','定语从句（省略关系代词）':'修饰前面的名词；关系代词已省略','同位语从句':'解释前面抽象名词的具体内容'})[c.type] || (c.role === 'main' ? '' : '作从句成分');
@@ -265,8 +328,9 @@ function clauseSlice(s, c) {
   let startOffset = s.tokens[a]?.start ?? s.start, endOffset = b ? b.start + b.raw.length : s.start + raw.length;
   return raw.slice(Math.max(0, startOffset - s.start), Math.max(0, endOffset - s.start)).trim();
 }
-function closeClinicIfOpen() { $('#clinic-root')?.remove(); document.body.classList.remove('clinic-visible'); state.focusSentence = null; window.__clinicOpen = false; }
+function closeClinicIfOpen() { $('#clinic-root')?.remove(); document.body.classList.remove('clinic-visible'); state.focusSentence = null; state.translation.activeWord = null; state.translation.hover = null; window.__clinicOpen = false; }
 function renderReaderMode() {
+  if (state.mode === 'reading') { renderReader(); return; }
   document.querySelectorAll('.seg-btn').forEach((b) => { const active = b.dataset.mode === state.mode; b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active)); });
   const a = state.analysis;
   const body = $('.reading-body');
@@ -277,7 +341,7 @@ function renderReaderMode() {
   $('#grammar-cards').hidden = state.mode !== 'grammar';
   if (state.mode === 'grammar') { $('#grammar-cards').innerHTML = grammarCardsHtml(); $('#legend-slot').insertAdjacentHTML('beforeend', `<p class="grammar-guide"><b>怎么拆？</b> 点正文任意一句或下方句卡，选中的句子会单独显示结构详解。</p>`); }
   $('.tool-hint').innerHTML = `<span class="hint-pulse"></span>${state.mode === 'words' ? '轻点任意单词，查看释义与词族' : '先选一个句子，再看它的结构拆解'}`;
-  $('.paper-bottom').innerHTML = `<span class="paper-ornament">${icon('spark', 15)}</span><span>${state.mode === 'words' ? '点词看义，读懂每个细节。' : '先找主干，再看修饰。'}</span><span class="paper-ornament">${icon('spark', 15)}</span>`;
+  $('.paper-bottom').innerHTML = `<span class="paper-ornament">${icon('spark', 15)}</span><span>${state.mode === 'words' ? '点词看义，读懂每个细节。' : state.mode === 'grammar' ? '先找主干，再看修饰。' : '读懂原文，也读懂它的中文。'}</span><span class="paper-ornament">${icon('spark', 15)}</span>`;
   for (const t of a.tokens) { if (t.roleGroup && state.selectedId === t.id) markSelected(t.id); }
   if (state.selectedId != null) markSelected(state.selectedId);
 }
@@ -311,6 +375,7 @@ function openSheetMobile() {
 }
 function pulse(id) { const el = document.querySelector(`.token[data-token="${id}"]`); if (!el) return; el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1300); }
 function openSentence(n) {
+  dismissTextPop();
   const i = state.analysis.sentences.findIndex((s) => s.index === n); if (i < 0) return;
   if (state.activeSentence === n) { state.activeSentence = null; renderReaderMode(); return; }
   state.activeSentence = n; state.activeClause = 0;
@@ -320,7 +385,6 @@ function openSentence(n) {
 }
 function highlightSentence(n) {
   document.querySelectorAll('.sentence.current').forEach(x => x.classList.remove('current'));
-  const node = document.querySelector(`.reading-body .sentence[data-sentence="${n}"]`); node?.classList.add('current');
   document.querySelectorAll('.sentence-pick').forEach(b => { const on = Number(b.dataset.sentence) === n; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
 }
 function flashTokens(ids) {
@@ -330,7 +394,9 @@ function flashTokens(ids) {
   const first = document.querySelector(`.token[data-token="${ids[0]}"]`); first?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'center' });
   setTimeout(() => ids.forEach((id) => document.querySelector(`.token[data-token="${id}"]`)?.classList.remove('flash')), 1800);
 }
+function dismissTextPop() { closeTextPop(); document.querySelectorAll('.word-pop-anchor').forEach((x) => x.classList.remove('word-pop-anchor')); }
 function openClinic(n) {
+  dismissTextPop();
   const i = state.analysis.sentences.findIndex((s) => s.index === n); if (i < 0) return;
   state.focusSentence = n; state.activeSentence = n; state.activeClause = 0;
   if (state.sheetOpen) closeSheet();
@@ -339,21 +405,23 @@ function openClinic(n) {
   let root = $('#clinic-root'); if (!root) { root = document.createElement('div'); root.id = 'clinic-root'; document.body.append(root); }
   const s = state.analysis.sentences[i];
   const prev = i > 0 ? state.analysis.sentences[i - 1] : null, next = i + 1 < state.analysis.sentences.length ? state.analysis.sentences[i + 1] : null;
-  const chips = (c) => (c.components || []).filter(x => !x.clause).map(x => `<button type="button" class="clinic-token" style="--rc:${ROLES[x.role]?.color || '#777'};--soft:${ROLES[x.role]?.soft || '#eee'}" data-action="clinic-highlight" data-ids="${x.ids.join(',')}"><b>${esc(x.label)}</b><span>${esc(x.text)}</span></button>`).join('');
+  const roles = roleForTokens(s);
+  const chips = (c) => (c.components || []).filter(x => !x.clause).map(x => `<button type="button" class="clinic-token" style="--rc:${ROLES[x.role]?.color || '#777'};--soft:${ROLES[x.role]?.soft || '#eee'}" data-action="local-highlight" data-role="${x.role}" data-ids="${x.ids.join(',')}"><b>${esc(x.label)}</b><span>${esc(x.text)}</span></button>`).join('');
   root.innerHTML = `<div class="clinic-scrim" data-action="close-clinic"></div><aside class="sentence-clinic" role="dialog" aria-modal="true" aria-labelledby="clinic-title">
     <div class="clinic-top"><div><span class="kicker">SENTENCE CLINIC · ${String(s.index).padStart(2,'0')} / ${String(state.analysis.sentences.length).padStart(2,'0')}</span><h2 id="clinic-title">单句精析</h2></div><button class="icon-btn" data-action="close-clinic" aria-label="关闭单句精析">${icon('x', 20)}</button></div>
     <div class="clinic-scroll">
       <div class="clinic-type">${esc(s.type)}</div>
-      <blockquote class="clinic-original">${esc(s.raw)}</blockquote>
+      ${sentenceTranslationBlock(s)}
+      <div class="clinic-original-block"><span class="clinic-original-label">原句 · 点任意色词，在当前面板高亮</span><blockquote class="clinic-original">${coloredWords(s.tokens, { roleFor: (t) => roles.get(t.id) || t.role || 'other', kind: 'clinic' })}</blockquote></div>
       <div class="clinic-map"><span>先分句</span>${s.clauses.map((c, ci) => `<button type="button" class="clinic-node ${state.activeClause === ci ? 'active' : ''}" data-clinic-node="${ci}"><i>${String(ci + 1).padStart(2,'0')}</i><b>${esc(c.type)}</b>${c.role === 'main' ? '' : `<small>${esc(clauseUse(c))}</small>`}</button>`).join('<span class="clinic-arrow">→</span>')}</div>
       ${s.clauses.map((c, ci) => `<section class="clinic-section ${state.activeClause === ci ? 'focus' : ''}" data-clinic-block="${ci}">
         <div class="clinic-section-title"><span>${ci + 1}</span><h3>${esc(c.type)}</h3>${c.role === 'main' ? '<em>主干</em>' : `<em>${esc(clauseUse(c))}</em>`}</div>
-        <p class="clinic-text">${esc(clauseSlice(s, c))}</p>
+        <div class="clinic-text">${coloredSlice(s, c, 'clinic')}</div>
         ${c.guide ? `<p class="clinic-guide"><span>${icon('spark', 14)} 引导词</span>${esc(c.guide)}</p>` : ''}
         <div class="clinic-tokens">${chips(c) || '<p class="fragment-note">这个片段没有可以单独拆出的成分。</p>'}</div>
         ${c.note ? `<p class="clinic-note">${esc(c.note)}</p>` : ''}
       </section>`).join('')}
-      <section class="clinic-method"><b>这张图怎么看</b><p>先读每个分句，再看它充当什么。色块是<b>句子成分</b>（主语、谓语、宾语等）；<span>从句类型</span>是一个从句在整句里的<b>功能</b>。例如：宾语从句内部仍然可以有主语和谓语。</p></section>
+      <section class="clinic-method"><b>这张图怎么看</b><p>先读每个分句，再看它充当什么。色块是<b>句子成分</b>（主语、谓语、宾语等）；<span>从句类型</span>是一个从句在整句里的<b>功能</b>。例如：宾语从句内部仍然可以有主语和谓语。</p><p>点原句里的词，就地看词义并高亮；点下方成分按钮，只在本面板标出同组词，不会跳回原文。</p></section>
       ${s.notes.map(n => `<p class="syntax-note"><b>${esc(n.label)}</b>${esc(n.text)}</p>`).join('')}
     </div>
     <div class="clinic-foot"><button class="outline-btn small" data-action="clinic-prev" ${prev ? '' : 'disabled'}>${icon('arrowLeft', 16)} 上一句</button><span>${String(s.index).padStart(2,'0')} / ${String(state.analysis.sentences.length).padStart(2,'0')}</span><button class="dark-btn small" data-action="clinic-next" ${next ? '' : 'disabled'}>下一句 ${icon('arrow', 16)}</button></div>
@@ -361,6 +429,7 @@ function openClinic(n) {
   if (!matchMedia('(max-width: 960px)').matches) { document.body.classList.add('clinic-visible'); }
   else { $('#word-dock')?.classList.remove('open'); document.board = false; }
   root.querySelectorAll('[data-clinic-node]').forEach((btn) => btn.addEventListener('click', () => focusClinicClause(Number(btn.dataset.clinicNode))));
+  bindClinicHover(root);
   requestAnimationFrame(() => root.querySelector('[data-action="close-clinic"]')?.focus());
   clearTimeout(toastTimer); $('#toast')?.classList.remove('show');
   window.__clinicOpen = true;
@@ -372,34 +441,175 @@ function focusClinicClause(ci) {
   const row = document.querySelector(`.clause-chip[data-clause="${ci}"]`); if (row) { document.querySelectorAll('.clause-breakdown').forEach(x => x.classList.toggle('focus', Number(x.dataset.clauseBlock) === ci)); }
   const target = root.querySelector(`[data-clinic-block="${ci}"]`); target?.scrollIntoView({behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'nearest'});
 }
-async function selectToken(id) {
+function bindClinicHover(root) {
+  if (!root || root.dataset.hoverBound) return;
+  root.dataset.hoverBound = 'true';
+  const show = (e) => {
+    const w = e.target.closest?.('.grammar-word');
+    if (!w || !root.contains(w)) return;
+    const role = [...w.classList].find((c) => c.startsWith('role-'))?.slice(5);
+    if (!role || state.translation.hover === role) return;
+    state.translation.hover = role;
+    root.querySelectorAll('.clinic-token[data-role]').forEach((chip) => chip.classList.toggle('hover-match', chip.dataset.role === role));
+  };
+  const clear = (e) => {
+    if (e.relatedTarget && root.contains(e.relatedTarget)) return;
+    state.translation.hover = null;
+    root.querySelectorAll('.clinic-token.hover-match').forEach((chip) => chip.classList.remove('hover-match'));
+  };
+  root.addEventListener('pointerover', show);
+  root.addEventListener('pointerout', clear);
+  root.addEventListener('focusin', show);
+  root.addEventListener('focusout', clear);
+}
+function setTranslationPanel(kind, index, patch) {
+  setTr(kind, index, patch);
+  if (kind === 'article' && index === 0) {
+    if (state.view === 'reader') { const top = window.scrollY; renderReader(); window.scrollTo({ top, behavior: 'instant' }); }
+    return;
+  }
+  if (kind === 'paragraph') {
+    const sec = document.querySelector(`.bilingual-para[data-bilingual-para="${index}"]`);
+    if (sec) { const top = window.scrollY; sec.outerHTML = paragraphHtml(paragraphsOf(state.analysis).find((p) => p.sentences[0]?.index === Number(index))); window.scrollTo({ top, behavior: 'instant' }); }
+    return;
+  }
+  // Sentence results appear wherever that sentence is currently open. Never
+  // rerender the reader for a sentence request: no page scroll, no lost clinic.
+  const tt = tr('sentence', index);
+  const clinic = $('#clinic-root');
+  if (clinic && Number(state.focusSentence) === Number(index)) {
+    const slot = clinic.querySelector('.sentence-clinic .sentence-trans-card');
+    if (slot) slot.outerHTML = sentenceTranslationBlock(state.analysis.sentences.find((s) => s.index === Number(index)));
+    bindClinicHover(clinic);
+  }
+  const row = document.querySelector(`.sentence-row[data-sentence-row="${index}"]`);
+  if (row?.classList.contains('open')) {
+    const slot = row.querySelector('.sentence-trans-card');
+    if (slot) {
+      const tmp = document.createElement('template'); tmp.innerHTML = sentenceTranslationBlock(state.analysis.sentences.find((s) => s.index === Number(index)));
+      slot.replaceWith(tmp.content.firstElementChild);
+    }
+  }
+  if (state.mode === 'reading') {
+    const sentence = state.analysis.sentences.find((s) => s.index === Number(index));
+    if (sentence) { const wrap = [...document.querySelectorAll('.bilingual-sentence-wrap')].find((w) => w.querySelector('.grammar-sentence')?.dataset.sentence === String(index)); if (wrap) { const tmp = document.createElement('template'); tmp.innerHTML = bilingualSentenceHtml(sentence); wrap.replaceWith(tmp.content.firstElementChild); } }
+  }
+}
+async function translatePassage(kind, index) {
+  const a = state.analysis; if (!a) return;
+  let source = '', label = '';
+  if (kind === 'sentence') { const s = a.sentences.find((x) => x.index === Number(index)); if (!s) return; source = s.raw; label = `第 ${index} 句`; }
+  else if (kind === 'paragraph') { const p = paragraphsOf(a).find((x) => x.sentences[0]?.index === Number(index)); if (!p) return; source = p.raw; label = '这一段'; }
+  else { kind = 'article'; index = 0; source = a.text || a.sentences.map((s) => s.raw).join(' '); label = '全文'; }
+  const cur = tr(kind, index);
+  if (cur?.status === 'loading') return;
+  if (cur?.status === 'done') { if (kind === 'article') document.querySelector('.article-translation')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' }); return; }
+  const cached = kind === 'article' ? readCachedPassage(a.text || source) : readCachedPassage(source);
+  if (cached) { setTranslationPanel(kind, index, { status: 'done', translated: cached.translated, origin: cached.origin, cached: true }); return; }
+  dismissTextPop();
+  setTranslationPanel(kind, index, { status: 'loading', error: '' });
+  try {
+    let res;
+    if (kind === 'article') res = await translateArticle(paragraphsOf(a).map((p) => p.raw), { read: readCachedPassage });
+    else res = await translateText(source);
+    if (state.analysis !== a) return;
+    cachePassage(kind === 'article' ? a.text || source : source, res);
+    if (kind === 'article') { const groups = paragraphsOf(a), parts = res.translated.split(/\n{2,}/); groups.forEach((p, i) => { const pi = p.sentences[0]?.index ?? 0; if (parts[i]) setTr('paragraph', pi, { status:'done', translated:parts[i], origin:res.origin }); }); }
+    setTranslationPanel(kind, index, { status: 'done', translated: res.translated, origin: res.origin });
+  } catch (e) {
+    if (state.analysis !== a) return;
+    setTranslationPanel(kind, index, { status: 'error', error: e.message || '在线翻译暂时没响应，请稍后重试。' });
+  }
+}
+let textPop = null;
+function closeTextPop() { textPop?.remove(); textPop = null; }
+function wordPopHtml(token, role) {
+  const r = ROLES[role] || ROLES.other;
+  const sub = token.role && token.role !== role && token.roleLabel ? token.roleLabel : '';
+  const gloss = quickGloss(token.raw);
+  return `<div class="word-pop-card" id="text-word-pop" role="dialog" aria-label="${esc(token.raw)} 的词义与成分"><div class="word-pop-head"><div><b>${esc(token.raw)}</b><span>${esc(r.label)}${sub ? ' · ' + esc(sub) : ''}</span></div><button type="button" class="icon-btn word-pop-close" data-action="close-word-pop" aria-label="关闭词义提示">${icon('x', 15)}</button></div>${gloss ? `<p>${esc(gloss)}</p>` : `<p class="word-pop-nogloss">本地词典未收录这个词；点「完整词义」可联网补查。</p>`}<div class="word-pop-foot"><span><i style="background:${r.color}"></i>${esc(r.desc)}</span><button type="button" class="text-btn" data-action="lookup-full" data-token-id="${token.id}">完整词义 ${icon('arrowUpRight', 12)}</button></div></div>`;
+}
+function openWordPop(token, role, anchor) {
+  closeTextPop();
+  const pop = document.createElement('div'); pop.className = 'word-pop'; pop.innerHTML = wordPopHtml(token, role);
+  document.body.append(pop); textPop = pop;
+  const rect = anchor.getBoundingClientRect(), pw = Math.min(324, innerWidth - 24), ph = pop.offsetHeight;
+  let left = Math.min(Math.max(12, rect.left + rect.width / 2 - pw / 2), innerWidth - pw - 12);
+  let top = rect.bottom + 9;
+  if (top + ph > innerHeight - 10) top = Math.max(10, rect.top - ph - 9);
+  pop.style.setProperty('--pop-left', left + 'px'); pop.style.setProperty('--pop-top', top + 'px');
+  state.translation.activeWord = { id: token.id, role };
+  document.querySelectorAll('.word-pop-anchor').forEach((x) => x.classList.remove('word-pop-anchor'));
+  anchor.classList.add('word-pop-anchor');
+  pop.querySelector('.word-pop-close')?.focus({ preventScroll: true });
+}
+async function localWordClick(btn) {
+  // Clicking a word inside the standalone sentence analysis stays right there:
+  // it highlights the word and the matching role chip, and opens a lightweight
+  // in-place note. No reader rerender, no scrolling, no side/bottom dock.
+  const token = state.analysis?.tokens[Number(btn.dataset.token)];
+  if (!token) return;
+  const kind = btn.dataset.kind || 'clinic';
+  const scope = btn.closest(kind === 'clinic' ? '.sentence-clinic' : kind === 'detail' ? '.sentence-detail' : kind === 'large' ? '.large-sentence-panel' : kind === 'reading' ? '.bilingual-para' : kind === 'sentence' ? '.bilingual-sentence-wrap' : '.reading-body');
+  const insideClinic = !!btn.closest('.sentence-clinic');
+  const root = insideClinic ? $('#clinic-root') : scope;
+  if (!root) return;
+  const role = [...btn.classList].find((c) => c.startsWith('role-'))?.slice(5) || token.role || 'subject';
+  const already = btn.dataset.localActive === 'true';
+  // Only this panel changes. In the long bilingual view, the other paragraphs
+  // and the other sentences in this paragraph keep their colors untouched.
+  root.querySelectorAll('.local-selected,.local-focus,.local-linked,.word-pop-anchor').forEach((x) => { x.classList.remove('local-selected', 'local-focus', 'local-linked', 'word-pop-anchor'); delete x.dataset.localActive; });
+  if (insideClinic) root.querySelectorAll('.clinic-token.selected-token,.clinic-token.hover-match').forEach((x) => x.classList.remove('selected-token', 'hover-match'));
+  if (insideClinic && $('#clinic-root')) $('#clinic-root').classList.remove('filtering-role');
+  // In whole-reading bilingual mode only the clicked sentence participates:
+  if (kind === 'sentence') scope.querySelectorAll('.local-selected,.local-focus,.local-linked,.word-pop-anchor').forEach((x) => { x.classList.remove('local-selected', 'local-focus'); x.classList.remove('word-pop-anchor'); });
+  dismissTextPop();
+  if (already) return;
+  // Standalone clinic and expanded detail: link words of the same role only
+  // inside this sentence so the student can see all subjects/predicates at once.
+  btn.classList.add('local-selected'); btn.dataset.localActive = 'true';
+  const sameSentence = btn.closest('.clinic-original, .grammar-sentence-panel, .large-sentence-panel, .grammar-sentence');
+  if (sameSentence) {
+    sameSentence.querySelectorAll(`.grammar-word.role-${role}:not(.local-selected)`).forEach((x) => x.classList.add('local-focus'));
+  }
+  root.querySelectorAll(`.clinic-token[data-role="${role}"]`).forEach((x) => x.classList.add('selected-token'));
+  openWordPop(token, role, btn);
+}
+function filterTranslationRole(role) {
+  state.translation.hover = state.translation.hover === role ? null : role;
+  document.querySelectorAll('.trans-legend-chip').forEach((b) => { const on = b.dataset.role === state.translation.hover; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
+  document.querySelectorAll('.reading-body').forEach((b) => { b.classList.toggle('filtering-role', !!state.translation.hover); if (state.translation.hover) b.style.setProperty('--filter-role', state.translation.hover); else b.style.removeProperty('--filter-role'); });
+  const root = $('#clinic-root'); if (root) { root.classList.toggle('filtering-role', !!state.translation.hover); if (state.translation.hover) root.style.setProperty('--filter-role', state.translation.hover); else root.style.removeProperty('--filter-role'); }
+}
+async function selectToken(id, { noScroll = false } = {}) {
   const token = state.analysis.tokens.find((t) => t.id === id); if (!token) return;
   if (state.selectedId === id && state.sheetOpen) { closeSheet(); return; }
   state.selectedId = id; state.sheetOpen = true; state.lookup = null; state.related = null; state.lookupError = ''; state.loading = false; state.showAllDefs = false;
   markSelected(id);
-  openSheetMobile();
+  if (!noScroll) openSheetMobile();
+  const paint = () => renderPanel({ noScroll });
   const key = token.key;
-  if (!token.isWord) { renderPanel(); return; }
-  if (CONTRACTIONS[key]) { renderPanel(); return; }
+  if (!token.isWord) { paint(); return; }
+  if (CONTRACTIONS[key]) { paint(); return; }
   const local = lookupLocal(key);
   if (local) {
-    state.lookup = local; state.loading = false; renderPanel();
+    state.lookup = local; state.loading = false; paint();
     const base = local.forms.lemma || local.headword;
     const rel = await relationsFor(base);
-    if (state.selectedId === id) { state.related = rel; renderPanel(); }
+    if (state.selectedId === id) { state.related = rel; paint(); }
     return;
   }
   const cached = readCachedOnline(key);
-  if (cached) { state.lookup = cached; renderPanel(); return; }
-  state.loading = true; state.lookupLoading = true; renderPanel();
+  if (cached) { state.lookup = cached; paint(); return; }
+  state.loading = true; state.lookupLoading = true; paint();
   const requestWord = key;
   try {
     const online = await lookupOnline(key);
     if (!online) throw new Error('暂未查到释义');
     cacheOnline(key, online);
-    if (state.selectedId === id && state.analysis.tokens.find((t) => t.id === id)?.key === requestWord) { state.lookup = online; state.loading = false; renderPanel(); }
+    if (state.selectedId === id && state.analysis.tokens.find((t) => t.id === id)?.key === requestWord) { state.lookup = online; state.loading = false; paint(); }
   } catch (e) {
-    if (state.selectedId === id) { state.lookupError = e.message || '在线翻译暂时未响应。'; state.loading = false; renderPanel(); }
+    if (state.selectedId === id) { state.lookupError = e.message || '在线翻译暂时未响应。'; state.loading = false; paint(); }
   } finally { if (state.selectedId === id) state.lookupLoading = false; }
 }
 async function relatedLookup(word) {
@@ -469,9 +679,15 @@ function lookupHtml(lookup) {
     <div class="panel-footnote">${icon('info', 14)}<span>${lookup.source === 'local' ? '先抓文中最贴合的意思。发音为浏览器合成语音。' : '在线结果可能含机器翻译误差，请结合上下文使用。'}</span></div>
   </div>`;
 }
-function renderPanel() {
+function renderPanel(options = {}) {
   const p = $('#word-panel'); if (p) p.innerHTML = panelHtml();
-  const dock = $('#word-dock'); if (dock); // CSS shows opened state via class, set in openSheetMobile.
+  if (options.noScroll) {
+    // Full definition requested from a sentence note: keep the sentence in place.
+    const dock = $('#word-dock'); if (dock) dock.classList.add('open');
+    if (matchMedia('(max-width: 960px)').matches) { document.body.classList.add('sheet-visible'); $('.sheet-scrim')?.classList.add('show'); }
+    document.body.classList.remove('word-sheet-opening');
+    clearTimeout(toastTimer); $('#toast')?.classList.remove('show');
+  }
 }
 function toggleSave() {
   if (!state.analysis) return;
@@ -487,16 +703,43 @@ function toggleSave() {
 function persistSaved() { try { localStorage.setItem(SAVED, JSON.stringify(state.saved.slice(0, 60))); } catch { toast('浏览器存储空间不足，收藏未能保存'); } }
 function darkBtnIcon() { return icon(state.theme === 'light' ? 'moon' : 'sun'); }
 document.addEventListener('click', async (e) => {
-  const tokenBtn = e.target.closest('.token[data-token]');
-  if (tokenBtn) { await selectToken(Number(tokenBtn.dataset.token)); return; }
+  if (textPop && !e.target.closest('.word-pop') && !e.target.closest('.grammar-word')) dismissTextPop();
   const el = e.target.closest('[data-action], [data-related], [data-retry-word], [data-speak]');
   if (!el) return;
+  const action = el.dataset.action;
+  if (action === 'trans-word') { await localWordClick(el); return; }
+  if (action === 'close-word-pop') { closeTextPop(); document.querySelectorAll('.local-selected,.local-focus,.local-linked,.word-pop-anchor').forEach((x) => x.classList.remove('local-selected', 'local-focus', 'local-linked', 'word-pop-anchor')); document.querySelectorAll('.clinic-token.selected-token,.clinic-token.hover-match,.structure-chip.active-part').forEach((x) => x.classList.remove('selected-token', 'hover-match', 'active-part')); return; }
+  if (action === 'lookup-full') { const id = Number(el.dataset.tokenId); dismissTextPop(); state.translation.activeWord = null; closeClinicIfOpen(); await selectToken(id, { noScroll: true }); return; }
+  if (action === 'translate-sentence') { await translatePassage('sentence', Number(el.dataset.sentence)); return; }
+  if (action === 'translate-paragraph') { await translatePassage('paragraph', Number(el.dataset.paragraph)); return; }
+  if (action === 'translate-article') { await translatePassage('article', 0); return; }
+  if (action === 'trans-filter') { filterTranslationRole(el.dataset.role); return; }
+  if (action === 'copy-translation') { const t = tr(el.dataset.kind, Number(el.dataset.index)); const text = t?.translated || ''; if (!text) return; try { await navigator.clipboard.writeText(text); toast('译文已复制'); } catch { toast('复制没成功，可以手动选择译文'); } return; }
+  if (action === 'local-highlight') {
+    const scope = el.closest('.sentence-clinic') || el.closest('.sentence-detail') || el.closest('.reading-body');
+    if (!scope) return;
+    const role = el.dataset.role, ids = el.dataset.ids.split(',').filter(Boolean).map(Number);
+    const words = [...scope.querySelectorAll('.grammar-word')].filter((w) => ids.includes(Number(w.dataset.token)));
+    const already = el.classList.contains('active-part');
+    scope.querySelectorAll('.local-selected,.local-focus,.local-linked').forEach((x) => x.classList.remove('local-selected', 'local-focus', 'local-linked'));
+    el.closest('.clause-breakdown, .clinic-section, .sentence-detail, .sentence-clinic')?.querySelectorAll('.structure-chip.active-part, .clinic-token.selected-token').forEach((x) => x.classList.remove('active-part', 'selected-token'));
+    if (already) return;
+    el.classList.add('active-part');
+    scope.querySelectorAll(`.grammar-word.role-${role}:not(.local-selected)`).forEach((w) => w.classList.add('local-linked'));
+    words.forEach((w) => w.classList.add('local-selected'));
+    // Only scroll inside a clinic whose content overflows; the page itself
+    // never moves and expanding a lower card never jumps back to the paragraph.
+    scope.querySelectorAll(`.clinic-token[data-role="${role}"]`).forEach((x) => x.classList.add('selected-token'));
+    return;
+  }
+  if (action === 'clinic-highlight') { return; }
+  const tokenBtn = e.target.closest('.token[data-token]');
+  if (tokenBtn) { await selectToken(Number(tokenBtn.dataset.token)); return; }
   if (el.dataset.speak) {
     const word = el.dataset.speak; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(word); u.lang = 'en-US'; u.rate = 0.86; speechSynthesis.speak(u); el.classList.add('speaking'); u.onend = () => el.classList.remove('speaking'); } catch { toast('这台设备暂不支持朗读'); } return;
   }
   if (el.dataset.related) { await relatedLookup(el.dataset.related); return; }
   if (el.dataset.retryWord) { const id = state.analysis.tokens.find((t) => t.key === el.dataset.retryWord)?.id; if (id != null) { state.selectedId = null; await selectToken(id); } else { state.lookup = null; state.lookupError = ''; state.loading = true; state.sheetOpen = true; renderPanel(); try { const r = await lookupOnline(el.dataset.retryWord); if (r) { cacheOnline(el.dataset.retryWord, r); state.lookup = r; } } catch (er) { state.lookupError = er.message || '在线翻译暂时未响应。'; } state.loading = false; renderPanel(); } return; }
-  const action = el.dataset.action;
   if (action === 'toggle-theme') {
     state.theme = state.theme === 'light' ? 'dark' : 'light'; document.documentElement.dataset.theme = state.theme; try { localStorage.setItem(THEME, state.theme); } catch {}
     // Avoid rebuilding a reader and losing a word selection while changing the ambient theme.
@@ -511,24 +754,16 @@ document.addEventListener('click', async (e) => {
   if (action === 'clear-draft') { const ta = $('#article-input'); if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input')); ta.focus(); } return; }
   if (action === 'sample') { state.isSample = true; startAnalysis(SAMPLE, null, 'The Quiet Power of Curiosity'); return; }
   if (action === 'analyze') { const ta = $('#article-input'); state.isSample = false; startAnalysis(ta.value, null); return; }
-  if (action === 'set-mode') { state.mode = el.dataset.mode; state.highlightRole = null; renderReaderMode(); return; }
+  if (action === 'set-mode') { dismissTextPop(); const next = el.dataset.mode; const prevY = window.scrollY; state.mode = next; state.highlightRole = null; state.translation.hover = null; if (next === 'reading') { closeClinicIfOpen(); closeSheet(); renderReader(); } else if (state.previousMode === 'reading') { closeSheet(); renderReader(); } else renderReaderMode(); state.previousMode = next; requestAnimationFrame(() => window.scrollTo({ top: prevY, behavior: 'instant' })); return; }
   if (action === 'highlight-role') { const r = el.dataset.role; state.highlightRole = state.highlightRole === r ? null : r; renderReaderMode(); $('.legend')?.scrollIntoView({ block:'nearest' }); return; }
-  if (action === 'highlight-part') {
-    const role = el.dataset.role, ids = el.dataset.ids.split(',').map(Number);
-    document.querySelectorAll('.token.flash').forEach((x) => x.classList.remove('flash'));
-    ids.forEach((id, i) => setTimeout(() => { const t = document.querySelector(`.token[data-token="${id}"]`); if (t) { t.classList.add('flash'); } }, i * 45));
-    const first = document.querySelector(`.token[data-token="${ids[0]}"]`); first?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'center' });
-    setTimeout(() => ids.forEach((id) => document.querySelector(`.token[data-token="${id}"]`)?.classList.remove('flash')), 1900); return;
-  }
   if (action === 'open-sentences') {
     const n = Number(el.dataset.sentence); openSentence(n); return;
   }
   if (action === 'close-sentence') { state.activeSentence = null; renderReaderMode(); return; }
   if (action === 'open-clinic') { openClinic(Number(el.dataset.sentence)); return; }
   if (action === 'select-clause') { state.activeClause = Number(el.dataset.clause); renderReaderMode(); return; }
-  if (action === 'clinic-prev' || action === 'clinic-next') { const n = state.activeSentence || state.analysis.sentences[0].index; const sentences = state.analysis.sentences; const at = sentences.findIndex(s => s.index === n); const next = sentences[Math.min(sentences.length - 1, Math.max(0, at + (action === 'clinic-next' ? 1 : -1)))]; if (next) openClinic(next.index); return; }
-  if (action === 'close-clinic') { state.focusSentence = null; window.__clinicOpen = false; $('#clinic-root')?.remove(); document.body.classList.remove('clinic-visible'); document.querySelectorAll('.sentence.current').forEach(x => x.classList.remove('current')); return; }
-  if (action === 'clinic-highlight') { const ids = el.dataset.ids.split(',').map(Number); closeClinicIfOpen(); requestAnimationFrame(() => flashTokens(ids)); return; }
+  if (action === 'clinic-prev' || action === 'clinic-next') { const n = state.activeSentence || state.analysis.sentences[0].index; const sentences = state.analysis.sentences; const at = sentences.findIndex(s => s.index === n); const next = sentences[Math.min(sentences.length - 1, Math.max(0, at + (action === 'clinic-next' ? 1 : -1)))]; if (next) { const top = window.scrollY; openClinic(next.index); window.scrollTo({ top, behavior: 'instant' }); } return; }
+  if (action === 'close-clinic') { dismissTextPop(); state.focusSentence = null; state.translation.activeWord = null; state.translation.hover = null; window.__clinicOpen = false; $('#clinic-root')?.remove(); document.body.classList.remove('clinic-visible'); document.querySelectorAll('.sentence.current').forEach(x => x.classList.remove('current')); return; }
   if (action === 'jump-sentence') { const sy = $('.syntax-card[data-card="'+el.dataset.sentence+'"]'); const inner = sy?.querySelector('.syntax-inner'); const wasCollapsed = inner && getComputedStyle(inner).display === 'none'; if (inner) inner.style.display = wasCollapsed ? 'block' : 'none'; sy?.classList.toggle('open', !!wasCollapsed); return; }
   if (action === 'copy-text') { try { await navigator.clipboard.writeText(state.analysis?.text || ''); toast('原文已复制'); } catch { const ta = document.createElement('textarea'); ta.value = state.analysis?.text || ''; document.body.append(ta); ta.select(); try { document.execCommand('copy'); toast('原文已复制'); } catch { toast('复制没成功，可以手动选择文本'); } ta.remove(); } return; }
   if (action === 'save-current') { toggleSave(); return; }
@@ -539,7 +774,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'settings') { state.settingsOpen = true; renderSettings(); return; }
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if ($('#clinic-root')) { $('[data-action="close-clinic"]')?.click(); return; } if (state.settingsOpen) { closeSettings(); return; } if (state.sheetOpen && state.selectedId != null) closeSheet(); }
+  if (e.key === 'Escape') { if (textPop) { closeTextPop(); $('.word-pop-anchor')?.classList.remove('word-pop-anchor'); return; } if ($('#clinic-root')) { $('[data-action="close-clinic"]')?.click(); return; } if (state.settingsOpen) { closeSettings(); return; } if (state.sheetOpen && state.selectedId != null) closeSheet(); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.sentence-focusable') && !e.target.closest('.clinic-visible')) { e.preventDefault(); openSentence(Number(e.target.dataset.sentence)); }
   // Ctrl / Cmd + Enter starts reading from the composer.
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && document.activeElement?.id === 'article-input') $('[data-action="analyze"]')?.click();
@@ -548,7 +783,7 @@ document.addEventListener('input', (e) => { if (e.target.matches?.('.syntax-card
 function renderSettings() {
   let back = $('#modal-root'); if (!back) { back = document.createElement('div'); back.id = 'modal-root'; document.body.append(back); }
   const s = getSource();
-  back.innerHTML = `<div class="modal-backdrop" data-close-settings="true"><section class="settings-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div class="modal-head"><div><span class="kicker">TRANSLATION SOURCE</span><h2 id="settings-title">查词线路</h2></div><button class="icon-btn" data-close-settings="true" aria-label="关闭设置">${icon('x', 21)}</button></div><p class="modal-lede">常用词已内置离线词典，打开文章点词就能秒查。词典没收录的生僻词，才会去在线翻译。</p><label class="switch-row"><span><b>生僻词在线补查</b><small>默认使用免费 MyMemory，结果自动缓存</small></span><input type="checkbox" id="online-toggle" ${s.online ? 'checked' : ''}><i></i></label><div class="field-block"><label for="endpoint-input">自定义翻译线路 <span>可选</span></label><input id="endpoint-input" type="url" inputmode="url" placeholder="https://你的域名/translate" value="${esc(s.endpoint || '')}" autocomplete="off" spellcheck="false"><p>支持 LibreTranslate 兼容接口（POST JSON），或 MyMemory GET 格式。遇到自建或学校提供的免费线路，可以填在这里。</p></div><div class="modal-actions"><button class="outline-btn" data-close-settings="true">取消</button><button class="primary-btn compact" id="save-settings">保存设置</button></div><p class="modal-note">文章只在本机解析。在线补查时，被点的单个单词会发送到所选翻译服务，不会上传整篇文章。</p></section></div>`;
+  back.innerHTML = `<div class="modal-backdrop" data-close-settings="true"><section class="settings-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div class="modal-head"><div><span class="kicker">TRANSLATION SOURCE</span><h2 id="settings-title">翻译线路</h2></div><button class="icon-btn" data-close-settings="true" aria-label="关闭设置">${icon('x', 21)}</button></div><p class="modal-lede">常用词用内置离线词典，点词即查。生僻词需要在线补查；整句、整段和全文中文译文也通过这里的在线线路获取。</p><label class="switch-row"><span><b>启用在线补查与段落翻译</b><small>默认使用免费 MyMemory；词义和译文成功后自动缓存</small></span><input type="checkbox" id="online-toggle" ${s.online ? 'checked' : ''}><i></i></label><div class="field-block"><label for="endpoint-input">自定义翻译线路 <span>可选</span></label><input id="endpoint-input" type="url" inputmode="url" placeholder="https://你的域名/translate" value="${esc(s.endpoint || '')}" autocomplete="off" spellcheck="false"><p>支持 LibreTranslate 兼容接口（POST JSON），或 MyMemory GET 格式。遇到自建或学校提供的免费线路，可以填在这里。</p></div><div class="modal-actions"><button class="outline-btn" data-close-settings="true">取消</button><button class="primary-btn compact" id="save-settings">保存设置</button></div><p class="modal-note">文章解析和草稿保存在本机。只有你点外语义或整句、整段、全文翻译时，才把对应文字发送到所选翻译服务；不会在打开文章时自动上传。</p></section></div>`;
   const close = () => { back.innerHTML = ''; state.settingsOpen = false; };
   back.querySelectorAll('[data-close-settings]').forEach((el) => el.addEventListener('click', (e) => { if (e.target === el) close(); }));
   $('#save-settings').addEventListener('click', () => {
