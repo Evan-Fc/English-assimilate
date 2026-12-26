@@ -138,7 +138,7 @@ export async function lookupOnline(word, { signal } = {}) {
     } catch (e) { if (e.name === 'AbortError') throw e; lastError = e.message; }
   }
   try {
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(word)}&langpair=${encodeURIComponent('en|zh-CN')}`;
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(word)}&langpair=${encodeURIComponent('en|zh-CN&de=3031341819@qq.com')}`;
     const res = await fetch(url, { signal });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) throw new Error(res.status === 429 ? '免费额度暂时用尽，稍后再试。' : '在线翻译暂时未响应。');
