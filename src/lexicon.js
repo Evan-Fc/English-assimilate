@@ -119,6 +119,41 @@ function validateTranslation(value, fallback = false) {
   if (!fallback && !/[\u3400-\u9fff]/.test(v)) return '';
   return v;
 }
+// Azure AI Translator F0 免费层：每月 200 万字符，超出后只停用不会扣费。
+// Key 不写进仓库：本地构建由 .env.local 提供，GitHub Pages 部署由仓库 Secrets 注入。
+// 静态网页没有后端，构建后的前端代码里仍会包含 Key；额度用完会自动回退 MyMemory，也可以在 Azure 门户重新生成 Key。
+function azureConfig() {
+  const env = (typeof import.meta !== 'undefined' && import.meta.env) || {};
+  return {
+    key: env.VITE_AZURE_TRANSLATOR_KEY || globalThis.__CIJIAN_AZURE__?.key || '',
+    region: env.VITE_AZURE_TRANSLATOR_REGION || globalThis.__CIJIAN_AZURE__?.region || 'eastasia',
+  };
+}
+const AZURE_TRANSLATOR_ENDPOINT = 'https://api.cognitive.microsofttranslator.com';
+function hasAzure() { const { key, region } = azureConfig(); return Boolean(key && region); }
+async function azureTranslate(text, { signal } = {}) {
+  const { key, region } = azureConfig();
+  const res = await fetch(`${AZURE_TRANSLATOR_ENDPOINT}/translate?api-version=3.0&from=en&to=zh-Hans`, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      'Ocp-Apim-Subscription-Key': key,
+      'Ocp-Apim-Subscription-Region': region,
+    },
+    body: JSON.stringify([{ Text: text }]),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const status = res.status;
+    const err = new Error(status === 403 ? 'Azure 翻译本月免费额度或权限受限，已切换备用线路。' : status === 429 ? 'Azure 翻译请求太频繁，请稍后再试。' : status === 401 ? 'Azure 翻译密钥无效，请检查 Key 或区域。' : `Azure 翻译暂时未响应（${status}）。`);
+    err.status = status;
+    throw err;
+  }
+  const translated = Array.isArray(data) ? data?.[0]?.translations?.[0]?.text : '';
+  if (typeof translated !== 'string' || !translated.trim()) throw new Error('Azure 翻译返回了空结果。');
+  return translated.trim();
+}
 // MyMemory：匿名每天 5,000 字符；带上 de（联系邮箱）后 50,000 字符/天。
 // de 必须是独立的查询参数，不能和 langpair 一起被 encodeURIComponent 编码。
 const MYMEMORY_EMAIL = '3031341819@qq.com';
@@ -143,6 +178,15 @@ export async function lookupOnline(word, { signal } = {}) {
       return { source:'online', origin:'自设翻译线路', word, translated:safe, online:true };
     } catch (e) { if (e.name === 'AbortError') throw e; lastError = e.message; }
   }
+  let azureError = '';
+  if (hasAzure()) {
+    try {
+      const translated = await azureTranslate(word, { signal });
+      const safe = validateTranslation(translated);
+      if (!safe) throw new Error('empty');
+      return { source:'online', origin:'Azure 在线翻译', word, translated:safe, online:true };
+    } catch (e) { if (e.name === 'AbortError') throw e; azureError = e.message; }
+  }
   try {
     const url = myMemoryUrl(word);
     const res = await fetch(url, { signal });
@@ -156,7 +200,8 @@ export async function lookupOnline(word, { signal } = {}) {
     return { source:'online', origin:'MyMemory 在线翻译', word, translated:maybe, online:true, notice: matches.length ? '' : '这是机器初译，建议结合上下文核对。' };
   } catch (e) {
     if (e.name === 'AbortError') throw e;
-    throw new Error(e.message || '在线翻译暂时未响应。' + (lastError ? `（自设线路：${lastError}）` : ''));
+    const hints = [lastError && `自设线路：${lastError}`, azureError && `Azure：${azureError}`].filter(Boolean).join('；');
+    throw new Error(e.message ? (hints ? `${e.message}（${hints}）` : e.message) : '在线翻译暂时未响应，请稍后重试。' + (hints ? `（${hints}）` : ''));
   }
 }
 export function cacheOnline(rawKey, result) {
@@ -204,6 +249,15 @@ async function requestPassageChunk(text, { signal } = {}) {
       return { translated: checked.text, origin: '自设翻译线路' };
     } catch (e) { if (e.name === 'AbortError') throw e; lastError = e.message; }
   }
+  let azureError = '';
+  if (hasAzure()) {
+    try {
+      const raw = await azureTranslate(text, { signal });
+      const checked = safePassage(raw);
+      if (checked.error) throw new Error(checked.error);
+      return { translated: checked.text, origin: 'Azure 在线翻译' };
+    } catch (e) { if (e.name === 'AbortError') throw e; azureError = e.message; }
+  }
   try {
     // MyMemory caps a single GET query at 500 characters (about 450 is safe once
     // whitespace/punctuation is encoded). Longer text is split by translateCached.
@@ -221,8 +275,8 @@ async function requestPassageChunk(text, { signal } = {}) {
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     if (e.message && (/额度|限额|长度|译文|翻译线路/.test(e.message))) throw e;
-    const hint = lastError ? `（自设线路：${lastError}）` : '';
-    throw new Error(/Failed to fetch|NetworkError|Load failed|fetch/i.test(e.message || '') ? '无法连接在线翻译，请检查网络，或稍后重试。' : '在线翻译暂时未响应，请稍后重试。' + hint);
+    const hint = [lastError && `自设线路：${lastError}`, azureError && `Azure：${azureError}`].filter(Boolean).join('；');
+    throw new Error(/Failed to fetch|NetworkError|Load failed|fetch/i.test(e.message || '') ? '无法连接在线翻译，请检查网络，或稍后重试。' : '在线翻译暂时未响应，请稍后重试。' + (hint ? `（${hint}）` : ''));
   }
 }
 export async function translateText(text, { signal } = {}) {

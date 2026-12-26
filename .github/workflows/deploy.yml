@@ -30,6 +30,9 @@ jobs:
       - name: Set public Pages origin for share previews
         run: echo "SITE_URL=${{ steps.pages.outputs.base_url }}/" >> "$GITHUB_ENV"
       - run: npm run build
+        env:
+          VITE_AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
+          VITE_AZURE_TRANSLATOR_REGION: ${{ secrets.AZURE_TRANSLATOR_REGION }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

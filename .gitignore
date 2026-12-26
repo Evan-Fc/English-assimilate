@@ -1,5 +1,8 @@
 node_modules/
 dist/
+.env
+.env.*
+!.env.example
 tools/.cache/
 tests/__shots__/
 *.log

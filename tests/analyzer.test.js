@@ -131,17 +131,25 @@ test('passage translation keeps paragraph breaks, reuses a finished paragraph an
   const store = new Map();
   globalThis.localStorage = { getItem:(k) => store.get(k) ?? null, setItem:(k,v) => store.set(k,v) };
   setSource({ online:true, endpoint:'' });
+  globalThis.__CIJIAN_AZURE__ = { key:'test-azure-key', region:'eastasia' };
   const queries = [];
-  globalThis.fetch = async (url) => {
+  const answerFor = (text) => text.startsWith('A') ? '甲段译文。' : '乙段译文。';
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).includes('api.cognitive.microsofttranslator.com')) {
+      const text = JSON.parse(options.body)[0].Text;
+      queries.push(text);
+      return { ok:true, status:200, json:async () => ([{ translations:[{ text:answerFor(text), to:'zh-Hans' }] }]) };
+    }
     const q = decodeURIComponent(new URL(url).searchParams.get('q'));
     queries.push(q);
-    return { ok:true, status:200, json:async () => ({ responseStatus:200, responseData:{ translatedText:q.startsWith('A') ? '甲段译文。' : '乙段译文。' } }) };
+    return { ok:true, status:200, json:async () => ({ responseStatus:200, responseData:{ translatedText:answerFor(q) } }) };
   };
   const result = await translateArticle(['A short paragraph.', 'B short paragraph.']);
-  cachePassage('A short paragraph.', { translated:'甲段译文。', origin:'MyMemory 在线翻译' });
-  cachePassage('B short paragraph.', { translated:'乙段译文。', origin:'MyMemory 在线翻译' });
+  cachePassage('A short paragraph.', { translated:'甲段译文。', origin:'Azure 在线翻译' });
+  cachePassage('B short paragraph.', { translated:'乙段译文。', origin:'Azure 在线翻译' });
   assert.equal(result.translated, '甲段译文。\n\n乙段译文。');
   assert.equal(result.reused, 0);
+  assert.equal(queries.length, 2, 'Azure is used first for both paragraphs');
   const again = await translateArticle(['A short paragraph.', 'B short paragraph.'], { read:readCachedPassage });
   assert.equal(again.reused, 2); assert.equal(queries.length, 2, 'both paragraphs come from local cache');
   globalThis.fetch = async () => ({ ok:false, status:429, json:async () => ({ responseStatus:429, quotaFinished:true, responseData:{ translatedText:'MYMEMORY WARNING: USED ALL AVAILABLE FREE TRANSLATIONS' } }) });
@@ -150,7 +158,38 @@ test('passage translation keeps paragraph breaks, reuses a finished paragraph an
   globalThis.fetch = async () => ({ ok:true, status:200, json:async () => ({ responseStatus:403, responseData:{ translatedText:'QUERY LENGTH LIMIT EXCEEDED. MAX ALLOWED QUERY : 500 CHARS' } }) });
   await assert.rejects(() => translateText('A different valid sentence.'), /长度|缩短/);
   settingsOff: { setSource({ online:false }); await assert.rejects(() => translateText('Never sent offline.'), /未开启/); }
-  globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; setSource({ online:true });
+  globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; setSource({ online:true }); delete globalThis.__CIJIAN_AZURE__;
+});
+
+test('Azure Translator is the primary online line and MyMemory is the fallback', async () => {
+  const oldStorage = globalThis.localStorage, oldFetch = globalThis.fetch;
+  const store = new Map();
+  globalThis.localStorage = { getItem:(k) => store.get(k) ?? null, setItem:(k,v) => store.set(k,v) };
+  setSource({ online:true, endpoint:'' });
+  globalThis.__CIJIAN_AZURE__ = { key:'test-azure-key', region:'eastasia' };
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('api.cognitive.microsofttranslator.com')) {
+      return { ok:true, status:200, json:async () => ([{ translations:[{ text:'你好，世界', to:'zh-Hans' }] }]) };
+    }
+    throw new Error('MyMemory should not be called when Azure succeeds');
+  };
+  const primary = await translateText('Hello world.');
+  assert.equal(primary.translated, '你好，世界');
+  assert.match(primary.origin, /Azure/);
+  assert.equal(calls.length, 1);
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('api.cognitive.microsofttranslator.com')) return { ok:false, status:403, json:async () => ({ error:{ code:403001, message:'quota exceeded' } }) };
+    return { ok:true, status:200, json:async () => ({ responseStatus:200, responseData:{ translatedText:'备用译文。' } }) };
+  };
+  calls.length = 0;
+  const fallback = await translateText('Another valid English sentence.');
+  assert.equal(fallback.translated, '备用译文。');
+  assert.match(fallback.origin, /MyMemory/);
+  assert.equal(calls.length, 2, 'Azure is tried once and then MyMemory takes over');
+  globalThis.fetch = oldFetch; globalThis.localStorage = oldStorage; delete globalThis.__CIJIAN_AZURE__;
 });
 
 test('longest role groups own the tint in a colored sentence, including determiners', () => {
